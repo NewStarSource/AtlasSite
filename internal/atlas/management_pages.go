@@ -15,10 +15,11 @@ func managementNav(path, role string) string {
 	tabs := [][2]string{{"/admin", "社群"}, {"/admin/representatives", "代表"}, {"/admin/log", "记录"}}
 	if role == "admin" || role == "member" {
 		tabs = append(tabs[:1], append([][2]string{{"/admin/team", "团队"}}, tabs[1:]...)...)
+		tabs = append(tabs, [2]string{"/admin/cases", "案件"})
 	}
 	for _, tab := range tabs {
 		active := ""
-		if path == tab[0] || (tab[0] == "/admin" && strings.HasPrefix(path, "/admin/communities/")) {
+		if path == tab[0] || (tab[0] == "/admin" && strings.HasPrefix(path, "/admin/communities/")) || (tab[0] == "/admin/cases" && strings.HasPrefix(path, "/admin/cases")) {
 			active = ` class="active" aria-current="page"`
 		}
 		body += `<a href="` + tab[0] + `"` + active + `>` + tab[1] + `</a>`
