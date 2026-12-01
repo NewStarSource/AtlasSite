@@ -100,7 +100,16 @@ func (app *App) myPage(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
-	body := `<header class="profile-header"><span class="avatar">` + esc(avatarInitial(i.Alias)) + `</span><div><h1>` + esc(i.Alias) + `</h1><a href="/u/` + pathID(i.ID) + `">公开主页</a></div><a class="btn btn-secondary" href="` + esc(app.config.AccountOrigin) + `/profile">编辑资料</a></header><div class="quick-links">`
+	usage, err := app.getSpaceUsage(i.ID)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	editProfile := app.config.AccountOrigin + "/profile"
+	if i.AuthSource == authSourceAtlasLocal {
+		editProfile = "/settings/profile"
+	}
+	body := `<header class="profile-header"><span class="avatar">` + esc(avatarInitial(i.Alias)) + `</span><div><h1>` + esc(i.Alias) + `</h1><a href="/u/` + pathID(i.ID) + `">公开主页</a></div><a class="btn btn-secondary" href="` + esc(editProfile) + `">编辑资料</a></header><div class="quick-links">`
 	for _, link := range [][3]string{
 		{"/my/drafts", "草稿", "SELECT count(*) FROM drafts WHERE author_id=? AND updated_at>unixepoch()-2592000"},
 		{"/my/bookmarks", "收藏", "SELECT count(*) FROM post_bookmarks WHERE identity_id=?"},
@@ -115,6 +124,8 @@ func (app *App) myPage(w http.ResponseWriter, r *http.Request) {
 		body += `<a class="link-card" href="` + link[0] + `"><strong>` + link[1] + `</strong><span class="card-number">` + strconv.Itoa(count) + `</span></a>`
 	}
 	body += `</div><nav class="settings-tabs"><a href="/settings">设置</a><a href="/security">安全</a><a href="/my/export">导出</a></nav><div class="section-heading"><h2>我的内容</h2><a href="/new">发布</a></div><div class="feed">` + app.postCards(posts, i.ID, r) + `</div>`
+	spaceSummary := `<section class="space-summary"><div><strong>星图空间占用</strong><span>` + strconv.Itoa(usage.Percent) + `% · ` + formatBytes(usage.UsedBytes) + ` / 1 GB</span></div><progress max="100" value="` + strconv.Itoa(min(usage.Percent, 100)) + `" aria-label="星图空间使用率"></progress><a href="/account">星图账户</a></section>`
+	body = strings.Replace(body, `</header>`, `</header>`+spaceSummary, 1)
 	app.renderPage(w, r, "我的", "my", body)
 }
 
@@ -174,6 +185,16 @@ func (app *App) browserErrors(next http.Handler) http.Handler {
 		case 429:
 			title, message = "操作稍频繁", "请稍等一会儿再试，当前已保存的内容不会受影响。"
 		}
+		switch data.Code {
+		case "COINS_INSUFFICIENT":
+			title, message = "星币余额不足", ""
+		case "RECIPIENT_NOT_FOUND":
+			title, message = "找不到收款人", "请检查星图昵称。"
+		case "RECIPIENT_AMBIGUOUS":
+			title, message = "昵称不唯一", "请使用只有一个星图账户的昵称。"
+		case "SPACE_QUOTA_EXCEEDED":
+			title, message = "空间配额不足", "取消保留原图，或先清理已保存的原图。"
+		}
 		if data.Message != "" {
 			message = data.Message
 		}
@@ -215,6 +236,7 @@ func uiIcon(name string) string {
 		"reply":    `<path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/>`,
 		"bookmark": `<path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/>`,
 		"like":     `<path d="M7 10v12M15 5.88 14 10h5.83a2 2 0 0 1 1.92 2.56l-2.33 8A2 2 0 0 1 17.5 22H3a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2h2.76a2 2 0 0 0 1.79-1.11L9 3a3.28 3.28 0 0 1 6 2.88Z"/>`,
+		"coin":     `<circle cx="12" cy="12" r="9"/><path d="M15 8.5c-.7-.7-1.6-1-3-1-1.7 0-2.8.8-2.8 2s1 1.8 2.8 2.2 2.8 1 2.8 2.2-1.1 2.1-2.8 2.1c-1.3 0-2.4-.4-3.2-1.2M12 5.5v13"/>`,
 		"more":     `<circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/>`}
 	return `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">` + paths[name] + `</svg>`
 }

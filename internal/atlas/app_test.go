@@ -30,8 +30,8 @@ func TestBaselineAndClosedAuthentication(t *testing.T) {
 	if err = app.db.QueryRow("SELECT group_concat(sql) FROM sqlite_master WHERE type='table'").Scan(&schema); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(schema, "password") {
-		t.Fatal("atlas stores passwords")
+	if strings.Contains(schema, "password TEXT") || !strings.Contains(schema, "password_hash TEXT") {
+		t.Fatal("local credentials must store password hashes only")
 	}
 	if _, err = app.db.Exec("INSERT INTO sessions VALUES('id','hash','missing','sid',1,2,NULL)"); err == nil {
 		t.Fatal("foreign keys disabled")

@@ -54,36 +54,50 @@ var wikiSchema string
 //go:embed 011_wiki_review.sql
 var wikiReviewSchema string
 
-const currentSchema = 11
+//go:embed 012_economy_media.sql
+var economyMediaSchema string
+
+//go:embed 013_atlas_accounts.sql
+var atlasAccountsSchema string
+
+const currentSchema = 13
 
 type Config struct {
-	WikiEnabled     bool     `json:"wiki_enabled,omitempty"`
-	TrustedProxies  []string `json:"trusted_proxies,omitempty"`
-	SupportURL      string   `json:"support_url,omitempty"`
-	Mode            string   `json:"mode"`
-	Address         string   `json:"address"`
-	Origin          string   `json:"origin"`
-	AccountOrigin   string   `json:"account_origin"`
-	Database        string   `json:"database"`
-	OIDCSecretFile  string   `json:"oidc_secret_file"`
-	CSRFKeyFile     string   `json:"csrf_key_file"`
-	VaultDatabase   string   `json:"vault_database"`
-	VaultKeyFile    string   `json:"vault_key_file"`
-	BackupDirectory string   `json:"backup_directory"`
-	BackupKeyFile   string   `json:"backup_key_file"`
-	OpsJournalFile  string   `json:"ops_journal_file"`
-	WriteUntil      string   `json:"write_until,omitempty"`
+	WikiEnabled          bool     `json:"wiki_enabled,omitempty"`
+	TrustedProxies       []string `json:"trusted_proxies,omitempty"`
+	SupportURL           string   `json:"support_url,omitempty"`
+	PostRewardCoins      int64    `json:"post_reward_coins,omitempty"`
+	TradeDropBPS         int      `json:"trade_drop_bps,omitempty"`
+	AtlasAccountsEnabled bool     `json:"atlas_accounts_enabled,omitempty"`
+	Mode                 string   `json:"mode"`
+	Address              string   `json:"address"`
+	Origin               string   `json:"origin"`
+	AccountOrigin        string   `json:"account_origin"`
+	Database             string   `json:"database"`
+	OIDCSecretFile       string   `json:"oidc_secret_file"`
+	CSRFKeyFile          string   `json:"csrf_key_file"`
+	VaultDatabase        string   `json:"vault_database"`
+	VaultKeyFile         string   `json:"vault_key_file"`
+	BackupDirectory      string   `json:"backup_directory"`
+	BackupKeyFile        string   `json:"backup_key_file"`
+	OpsJournalFile       string   `json:"ops_journal_file"`
+	WriteUntil           string   `json:"write_until,omitempty"`
 }
 
 func (config Config) Validate() error {
 	if err := validateTransport(config.Mode, config.Address, config.Origin, config.TrustedProxies); err != nil {
 		return err
 	}
-	if err := validateOrigin(config.AccountOrigin, config.secure()); err != nil {
-		return err
+	if config.AccountOrigin != "" {
+		if err := validateOrigin(config.AccountOrigin, config.secure()); err != nil {
+			return err
+		}
 	}
-	if config.secure() && (config.OIDCSecretFile == "" || config.CSRFKeyFile == "") {
-		return errors.New("生产必须配置 OIDC 和 CSRF 密钥")
+	if config.OIDCSecretFile != "" && config.AccountOrigin == "" {
+		return errors.New("配置 OIDC 时必须设置 account_origin")
+	}
+	if config.secure() && config.CSRFKeyFile == "" {
+		return errors.New("生产必须配置 CSRF 密钥")
 	}
 	if config.SupportURL != "" && !safeSource(config.SupportURL) {
 		return errors.New("support_url 必须使用 HTTP 或 HTTPS")
@@ -91,15 +105,31 @@ func (config Config) Validate() error {
 	if config.Database == "" || strings.ContainsAny(config.Database, "?\x00") {
 		return errors.New("database 配置无效")
 	}
-	if (config.OIDCSecretFile == "") != (config.CSRFKeyFile == "") {
-		return errors.New("OIDC 与 CSRF 配置必须同时提供")
+	if config.OIDCSecretFile != "" && config.CSRFKeyFile == "" {
+		return errors.New("配置 OIDC 时必须提供 CSRF 密钥")
 	}
 	if config.WriteUntil != "" {
 		if _, err := time.Parse(time.RFC3339, config.WriteUntil); err != nil {
 			return errors.New("write_until 必须为包含时区的 RFC3339 时间")
 		}
 	}
+	if config.PostRewardCoins < 0 || config.PostRewardCoins > 1_000_000 {
+		return errors.New("post_reward_coins 配置无效")
+	}
+	if config.TradeDropBPS < 0 || config.TradeDropBPS > 10_000 {
+		return errors.New("trade_drop_bps 配置无效")
+	}
 	return nil
+}
+
+func (config Config) withEconomyDefaults() Config {
+	if config.PostRewardCoins == 0 {
+		config.PostRewardCoins = 10
+	}
+	if config.TradeDropBPS == 0 {
+		config.TradeDropBPS = 100
+	}
+	return config
 }
 func LoadConfig(filename string) (Config, error) {
 	var config Config
@@ -116,7 +146,7 @@ func InitDevelopment() error {
 	if err := os.MkdirAll(".local", 0700); err != nil {
 		return err
 	}
-	config := Config{Mode: "development", Address: "127.0.0.1:4200", Origin: "http://127.0.0.1:4200", AccountOrigin: "http://127.0.0.1:4100", Database: ".local/development.db"}
+	config := Config{Mode: "development", Address: "127.0.0.1:4200", Origin: "http://127.0.0.1:4200", AccountOrigin: "http://127.0.0.1:4100", Database: ".local/development.db", PostRewardCoins: 10, TradeDropBPS: 100, AtlasAccountsEnabled: true}
 	content, err := json.MarshalIndent(config, "", "  ")
 	if err != nil {
 		return err
@@ -151,6 +181,7 @@ type App struct {
 }
 
 func New(config Config) (*App, error) {
+	config = config.withEconomyDefaults()
 	if err := config.Validate(); err != nil {
 		return nil, err
 	}
@@ -248,6 +279,34 @@ func New(config Config) (*App, error) {
 			return nil, err
 		}
 	}
+	if version < 12 {
+		if _, err = transaction.Exec(economyMediaSchema); err != nil {
+			transaction.Rollback()
+			database.Close()
+			return nil, err
+		}
+	}
+	if version < 13 {
+		if _, err = transaction.Exec(atlasAccountsSchema); err != nil {
+			transaction.Rollback()
+			database.Close()
+			return nil, err
+		}
+	}
+	accountsEnabled := "false"
+	if config.AtlasAccountsEnabled {
+		accountsEnabled = "true"
+	}
+	if _, err = transaction.Exec("INSERT OR IGNORE INTO app_settings(key,value) VALUES('atlas_accounts_enabled',?)", accountsEnabled); err != nil {
+		transaction.Rollback()
+		database.Close()
+		return nil, err
+	}
+	if _, err = transaction.Exec("INSERT OR IGNORE INTO app_settings(key,value) VALUES('accounts_oobe_complete','false')"); err != nil {
+		transaction.Rollback()
+		database.Close()
+		return nil, err
+	}
 	if err = transaction.Commit(); err != nil {
 		database.Close()
 		return nil, err
@@ -276,20 +335,26 @@ func New(config Config) (*App, error) {
 	app := &App{db: database, config: config, page: page, httpClient: &http.Client{Timeout: 3 * time.Second, CheckRedirect: func(request *http.Request, via []*http.Request) error { return http.ErrUseLastResponse }}}
 	if config.OIDCSecretFile != "" {
 		secret, secretErr := os.ReadFile(config.OIDCSecretFile)
-		key, keyErr := os.ReadFile(config.CSRFKeyFile)
-		if secretErr != nil || keyErr != nil || len(secret) != 43 || len(key) != 32 {
+		if secretErr != nil || len(secret) != 43 {
 			database.Close()
-			return nil, errors.New("身份配置密钥不可用")
+			return nil, errors.New("OIDC 密钥不可用")
 		}
 		if err = restrictPath(config.OIDCSecretFile, false); err != nil {
 			database.Close()
 			return nil, err
 		}
+		app.secret = string(secret)
+	}
+	if config.CSRFKeyFile != "" {
+		key, keyErr := os.ReadFile(config.CSRFKeyFile)
+		if keyErr != nil || len(key) != 32 {
+			database.Close()
+			return nil, errors.New("CSRF 密钥不可用")
+		}
 		if err = restrictPath(config.CSRFKeyFile, false); err != nil {
 			database.Close()
 			return nil, err
 		}
-		app.secret = string(secret)
 		app.csrfKey = key
 	}
 	if len(app.csrfKey) == 0 {
@@ -297,6 +362,13 @@ func New(config Config) (*App, error) {
 		if err != nil {
 			app.Close()
 			return nil, err
+		}
+	}
+	if config.secure() && app.secret == "" {
+		enabled, settingErr := app.localAccountsEnabled()
+		if settingErr != nil || !enabled {
+			app.Close()
+			return nil, errors.New("生产需启用星图独立账户或配置新星 OIDC")
 		}
 	}
 	if err := app.initVault(); err != nil {
@@ -326,17 +398,40 @@ func (app *App) baseHandler() http.Handler {
 	router.Get("/", app.homePage)
 	router.Get("/search", app.searchPage)
 	router.Get("/config", func(w http.ResponseWriter, r *http.Request) {
-		app.renderPage(w, r, "配置清单", "config", `<h1>服务说明</h1><p>登录凭据由新星账户持有；图片经星图鉴权，草稿及敏感材料独立加密保存。</p>`)
+		app.renderPage(w, r, "配置清单", "config", `<h1>服务说明</h1><p>星图账号与新星账号由各自系统管理，不会自动关联。图片经星图鉴权，草稿及敏感材料独立加密保存。</p>`)
 	})
 	router.Get("/health", func(writer http.ResponseWriter, request *http.Request) {
 		if err := app.db.PingContext(request.Context()); err != nil {
 			respond(writer, 503, map[string]string{"code": "DEPENDENCY_UNAVAILABLE"})
 			return
 		}
-		respond(writer, 200, map[string]any{"ok": true, "service": "star-atlas", "mode": app.config.Mode, "oidc_configured": app.secret != "", "real_users": app.config.secure()})
+		enabled, err := app.localAccountsEnabled()
+		if err != nil {
+			respond(writer, 503, map[string]string{"code": "DEPENDENCY_UNAVAILABLE"})
+			return
+		}
+		respond(writer, 200, map[string]any{"ok": true, "service": "star-atlas", "mode": app.config.Mode, "oidc_configured": app.secret != "", "atlas_accounts_enabled": enabled, "real_users": app.config.secure()})
 	})
 	router.Get("/api/v1/config", func(writer http.ResponseWriter, request *http.Request) {
-		respond(writer, 200, map[string]any{"service": "star-atlas", "password_owner": "star-account", "account_origin": app.config.AccountOrigin, "oidc_configured": app.secret != "", "real_users": app.config.secure()})
+		enabled, err := app.localAccountsEnabled()
+		if err != nil {
+			respond(writer, 503, map[string]string{"code": "DEPENDENCY_UNAVAILABLE"})
+			return
+		}
+		owners := []string{}
+		if app.secret != "" {
+			owners = append(owners, "star-account")
+		}
+		if enabled {
+			owners = append(owners, "star-atlas")
+		}
+		passwordOwner := "none"
+		if len(owners) == 1 {
+			passwordOwner = owners[0]
+		} else if len(owners) > 1 {
+			passwordOwner = "separate-systems"
+		}
+		respond(writer, 200, map[string]any{"service": "star-atlas", "password_owner": passwordOwner, "password_owners": owners, "atlas_accounts_enabled": enabled, "account_origin": app.config.AccountOrigin, "oidc_configured": app.secret != "", "real_users": app.config.secure()})
 	})
 	router.Get("/api/v1/session", func(writer http.ResponseWriter, request *http.Request) {
 		identity, degraded, err := app.currentIdentity(request)
@@ -352,6 +447,8 @@ func (app *App) baseHandler() http.Handler {
 		})
 	}
 	app.uiRoutes(router)
+	app.localAccountsRoutes(router)
+	app.onboardingRoutes(router)
 	app.identityRoutes(router)
 	app.communityRoutes(router)
 	app.postsRoutes(router)
@@ -359,6 +456,7 @@ func (app *App) baseHandler() http.Handler {
 	app.contentRoutes(router)
 	app.rightsRoutes(router)
 	app.mediaRoutes(router)
+	app.economyRoutes(router)
 	app.notificationRoutes(router)
 	app.subscriptionRoutes(router)
 	app.operationsRoutes(router)
@@ -372,6 +470,7 @@ func (app *App) baseHandler() http.Handler {
 		respond(writer, 404, map[string]string{"code": "NOT_FOUND"})
 	})
 	protected := app.protect(router)
+	protected = app.passwordResetGate(protected)
 	return http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		writer.Header().Set("Cache-Control", "no-store")
 		writer.Header().Set("X-Robots-Tag", "noindex, nofollow")

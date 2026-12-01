@@ -60,8 +60,11 @@ func coreApp(t *testing.T) *App {
 func coreUser(t *testing.T, app *App, name string) *coreClient {
 	t.Helper()
 	owner, account, sid, session := randomID(), randomID(), randomID(), token()
-	_, err := app.db.Exec("INSERT INTO users VALUES(?,?,?,?, 'active',1,?)", owner, account, randomID(), name, app.config.AccountOrigin)
+	_, err := app.db.Exec("INSERT INTO users(id,account_id,subject_id,alias,status,status_version,issuer) VALUES(?,?,?,?, 'active',1,?)", owner, account, randomID(), name, app.config.AccountOrigin)
 	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = app.db.Exec("UPDATE user_settings SET onboarding_profile_completed=1,onboarding_completed=1 WHERE user_id=?", owner); err != nil {
 		t.Fatal(err)
 	}
 	_, err = app.db.Exec("INSERT INTO sessions(id,token_hash,user_id,account_session_id,created_at,expires_at,auth_time,reauthenticated_at) VALUES(?,?,?,?,?,?,?,?)", randomID(), digest(session), owner, sid, time.Now().Unix(), time.Now().Add(time.Hour).Unix(), time.Now().Unix(), time.Now().Unix())

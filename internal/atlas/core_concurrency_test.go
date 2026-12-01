@@ -17,7 +17,7 @@ func TestCoreBoundedConcurrentReadSample(t *testing.T) {
 		t.Fatal(err)
 	}
 	for n := 0; n < 100; n++ {
-		if _, err = tx.Exec("INSERT INTO users VALUES(?,?,?,?, 'active',1,'synthetic')", fmt.Sprintf("fixture-%d", n), fmt.Sprintf("account-%d", n), fmt.Sprintf("subject-%d", n), fmt.Sprintf("合成作者%d", n)); err != nil {
+		if _, err = tx.Exec("INSERT INTO users(id,account_id,subject_id,alias,status,status_version,issuer) VALUES(?,?,?,?, 'active',1,'synthetic')", fmt.Sprintf("fixture-%d", n), fmt.Sprintf("account-%d", n), fmt.Sprintf("subject-%d", n), fmt.Sprintf("合成作者%d", n)); err != nil {
 			t.Fatal(err)
 		}
 	}

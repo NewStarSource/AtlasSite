@@ -154,7 +154,7 @@ func TestIdentityEventIdempotencyAndStaleStatus(t *testing.T) {
 	}
 	defer app.Close()
 	accountID, subject, sid, userID := uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString()
-	if _, err = app.db.Exec("INSERT INTO users VALUES(?,?,?,?,?,?,?)", userID, accountID, subject, "别名", "active", 1, config.AccountOrigin); err != nil {
+	if _, err = app.db.Exec("INSERT INTO users(id,account_id,subject_id,alias,status,status_version,issuer) VALUES(?,?,?,?,?,?,?)", userID, accountID, subject, "别名", "active", 1, config.AccountOrigin); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = app.db.Exec("INSERT INTO sessions(id,token_hash,user_id,account_session_id,created_at,expires_at) VALUES(?,?,?,?,?,?)", uuid.NewString(), digest("local"), userID, sid, time.Now().Unix(), time.Now().Add(time.Hour).Unix()); err != nil {

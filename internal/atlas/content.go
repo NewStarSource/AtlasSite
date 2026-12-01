@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -150,6 +151,14 @@ func (app *App) postPage(w http.ResponseWriter, r *http.Request) {
 		var liked int
 		app.db.QueryRow("SELECT count(*) FROM post_likes WHERE user_id=? AND post_id=?", i.ID, id).Scan(&liked)
 		content += `<div class="action-row">` + stateForm(r, "/api/v1/p/"+pathID(id)+"/bookmark", "bookmarked", marked, "收藏", "取消收藏", uiIcon("bookmark"), "btn btn-secondary icon-btn") + stateForm(r, "/api/v1/p/"+pathID(id)+"/like", "liked", liked > 0, "点赞", "取消点赞", uiIcon("like"), "btn btn-secondary icon-btn") + `</div>`
+		if i.ID != p.AuthorID {
+			var balance int64
+			if err := app.db.QueryRow("SELECT balance FROM wallets WHERE user_id=?", i.ID).Scan(&balance); err != nil {
+				fail(w, err)
+				return
+			}
+			content += `<section class="panel post-tip" id="tip-form"><h2>投星币</h2><p class="muted">可用 ` + strconv.FormatInt(balance, 10) + ` 星币</p>` + formStart(r, "/api/v1/p/"+pathID(id)+"/tip") + field("request_id", randomID()) + `<label for="tip-amount">星币数量</label><input id="tip-amount" name="amount" type="number" min="1" max="1000000" step="1" required><button class="btn btn-primary">转给作者</button></form></section>`
+		}
 		if i.ID == p.AuthorID {
 			more += `<a href="/p/` + pathID(id) + `/edit">编辑动态</a>`
 		}
@@ -228,8 +237,8 @@ func (app *App) editorContent(r *http.Request, action, id string, version int, d
 	if strings.Contains(action, "/edit") {
 		title, button = "编辑内容", "保存修改"
 	}
-	body := pageHeading("", title, "", `<a href="/my/drafts">草稿</a>`) + enhancedForm(r, action) + field("request_id", randomID()) + field("draft_id", id) + versionField(version)
-	body += `<div class="editor-modes" aria-label="编辑模式"><button class="mode-btn active" type="button" data-editor-mode="edit" aria-pressed="true">编辑</button><button class="mode-btn" type="button" data-editor-mode="preview" data-preview aria-pressed="false">预览</button></div><div class="editor-container side-by-side"><div class="editor-panel" data-edit-panel><div class="form-group"><label for="post-title" class="form-label">标题 <small class="muted">可选</small></label><input id="post-title" class="form-input" name="title" value="` + esc(d.Title) + `" maxlength="200" placeholder="可选：给你的内容起个标题"></div><div class="form-group"><label for="post-content" class="form-label">正文</label><div class="editor-tools"><button type="button" data-insert="bold" aria-label="插入粗体">粗体</button><button type="button" data-insert="heading">标题</button><button type="button" data-insert="link">链接</button></div><textarea id="post-content" class="form-textarea" name="content" maxlength="50000" placeholder="支持 Markdown…" required>` + esc(d.Content) + `</textarea></div></div><div class="editor-panel preview-panel" data-preview-panel><label class="form-label">预览</label><div class="preview-content prose preview-output" data-preview-output aria-live="polite"></div></div></div><div class="metadata-grid"><div class="form-group"><label for="post-community">关联社群</label>` + app.communitySelect("post-community", d.Community) + `</div><div class="form-group"><label for="post-license">内容许可</label>` + licenseSelect("post-license", d.License) + `<details class="field-help"><summary>许可说明</summary><p>保留全部权利仅授权站内展示。CC 授权允许按许可使用，已产生的合法复制权不会随删除撤销。</p></details></div></div><div class="editor-actions"><p class="draft-status" role="status" data-draft-status>`
+	body := pageHeading("", title, "", `<a href="/my/drafts">草稿</a>`) + `<section class="editor-surface">` + enhancedForm(r, action) + field("request_id", randomID()) + field("draft_id", id) + versionField(version)
+	body += `<div class="editor-modes" role="tablist" aria-label="编辑模式"><button class="mode-btn active" type="button" data-editor-mode="edit" aria-pressed="true">编辑</button><button class="mode-btn" type="button" data-editor-mode="preview" aria-pressed="false">预览</button></div><div class="editor-container"><div class="editor-panel" data-edit-panel><div class="form-group"><label for="post-title" class="form-label">标题 <small class="muted">可选</small></label><input id="post-title" class="form-input" name="title" value="` + esc(d.Title) + `" maxlength="200" placeholder="给动态起个标题"></div><div class="form-group"><label for="post-content" class="form-label">正文</label><div class="editor-tools"><button type="button" data-insert="bold" aria-label="插入粗体">粗体</button><button type="button" data-insert="heading">标题</button><button type="button" data-insert="link">链接</button></div><textarea id="post-content" class="form-textarea" name="content" maxlength="50000" placeholder="写下你的想法、创作或观察…" required>` + esc(d.Content) + `</textarea></div></div><div class="editor-panel preview-panel" data-preview-panel hidden><div class="preview-content prose preview-output" data-preview-output aria-live="polite"></div></div></div><div class="metadata-grid"><div class="form-group"><label for="post-community">关联社群</label>` + app.communitySelect("post-community", d.Community) + `</div><div class="form-group"><label for="post-license">内容许可</label>` + licenseSelect("post-license", d.License) + `</div></div><div class="editor-actions"><p class="draft-status" role="status" data-draft-status>`
 	if id != "" {
 		body += `自动保存`
 	} else {
@@ -239,7 +248,11 @@ func (app *App) editorContent(r *http.Request, action, id string, version int, d
 	if id != "" {
 		body += `<button class="btn btn-secondary" type="submit" formnovalidate formaction="/api/v1/drafts/` + pathID(id) + `">保存草稿</button>`
 	}
-	body += `<button class="btn btn-primary">` + button + `</button></div></div></form>` + uploadPanel(r)
+	body += `<button class="btn btn-primary">` + button
+	if version == 0 {
+		body += ` · +` + strconv.FormatInt(app.config.PostRewardCoins, 10) + ` 星币`
+	}
+	body += `</button></div></div></form>` + app.uploadPanel(r) + `</section>`
 	return body
 }
 
@@ -272,8 +285,16 @@ func licenseSelect(id, current string) string {
 	}
 	return body + `</select>`
 }
-func uploadPanel(r *http.Request) string {
-	return `<section class="upload-panel"><h2>图片 <span class="field-help">JPEG / PNG · 8 MiB · 最多 4 张</span></h2><form method="post" action="/api/v1/media" enctype="multipart/form-data" data-upload-form>` + stringCSRF(r) + `<div class="upload-controls"><div><label for="post-image">选择图片</label><input id="post-image" type="file" name="image" accept="image/jpeg,image/png" required></div><div><label for="image-license">图片许可</label>` + licenseSelect("image-license", "reserved") + `</div><button class="btn btn-secondary">上传</button></div><p data-upload-status role="status" class="field-help"></p><div class="upload-preview" data-upload-preview></div></form></section>`
+func (app *App) uploadPanel(r *http.Request) string {
+	keepOriginal := false
+	if identity, _, _ := app.currentIdentity(r); identity != nil {
+		_ = app.db.QueryRow("SELECT keep_original_images FROM user_settings WHERE user_id=?", identity.ID).Scan(&keepOriginal)
+	}
+	checked := ""
+	if keepOriginal {
+		checked = ` checked`
+	}
+	return `<div class="editor-image-tools"><form method="post" action="/api/v1/media" enctype="multipart/form-data" data-upload-form>` + stringCSRF(r) + `<label class="image-upload" for="post-image">添加图片<input id="post-image" type="file" name="image" accept="image/jpeg,image/png" required></label><div class="upload-controls"><div><label for="image-license">图片许可</label>` + licenseSelect("image-license", "reserved") + `</div><label class="check-row"><input type="checkbox" name="keep_original" value="1"` + checked + `><span>保留原图</span></label><button class="btn btn-secondary">上传</button></div><p class="field-help">JPEG / PNG · 单张不超过 8 MiB</p><p data-upload-status role="status" class="field-help"></p><div class="upload-preview" data-upload-preview></div></form></div>`
 }
 
 func (app *App) editorPage(w http.ResponseWriter, r *http.Request) {
@@ -402,6 +423,9 @@ func (app *App) publish(community, owner, title, content, license, key string) (
 		return nil, err
 	}
 	if err = notifySubscribers(tx, id, owner, now); err != nil {
+		return nil, err
+	}
+	if err = app.awardPost(tx, owner, id, now); err != nil {
 		return nil, err
 	}
 	if err = tx.Commit(); err != nil {

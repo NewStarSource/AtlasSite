@@ -3,6 +3,9 @@
   "address": "127.0.0.1:4200",
   "origin": "http://127.0.0.1:4200",
   "account_origin": "http://127.0.0.1:4100",
+  "post_reward_coins": 10,
+  "trade_drop_bps": 100,
+  "atlas_accounts_enabled": false,
   "database": ".local/development.db",
   "oidc_secret_file": "",
   "csrf_key_file": ""

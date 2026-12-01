@@ -73,6 +73,13 @@ func main() {
 			}
 			err = app.BootstrapAdmin(args[1])
 			result = map[string]string{"status": "administrator_initialized"}
+		case "local-password-reset":
+			if len(args) != 2 {
+				logger.Fatal("local-password-reset 需要星图用户名")
+			}
+			var temporaryPassword string
+			temporaryPassword, err = app.ResetLocalPassword(args[1])
+			result = map[string]string{"status": "password_reset", "temporary_password": temporaryPassword}
 		case "backup":
 			result, err = app.Backup()
 		case "diagnose":

@@ -58,14 +58,24 @@ func (app *App) registerUserRoutes(router *chi.Mux) {
 		}
 
 		var profile publicProfile
-		if app.secret != "" {
+		var identitySource string
+		if err = app.db.QueryRow("SELECT identity_source FROM users WHERE id=?", id).Scan(&identitySource); err != nil {
+			fail(w, err)
+			return
+		}
+		if app.secret != "" && identitySource == authSourceStarAccount {
 			var accountID string
 			if app.db.QueryRow("SELECT account_id FROM users WHERE id=?", id).Scan(&accountID) == nil {
 				_ = app.getInternal(r.Context(), "/internal/identity/profile?account_id="+url.QueryEscape(accountID), &profile)
 			}
 		}
+		var profileAliasCustomized int
+		if err := app.db.QueryRow("SELECT profile_alias_customized FROM user_settings WHERE user_id=?", id).Scan(&profileAliasCustomized); err != nil {
+			fail(w, err)
+			return
+		}
 		name := u.Name
-		if profile.DisplayName != "" {
+		if profileAliasCustomized == 0 && profile.DisplayName != "" {
 			name = profile.DisplayName
 		}
 		body := `<header class="profile-header"><span class="avatar">` + esc(avatarInitial(name)) + `</span><div class="profile-info"><h1 class="profile-name">` + esc(name) + `</h1>`
@@ -80,7 +90,11 @@ func (app *App) registerUserRoutes(router *chi.Mux) {
 		}
 		body += `</div>`
 		if viewer == id {
-			body += `<a class="btn btn-secondary" href="` + esc(app.config.AccountOrigin) + `/profile">编辑资料</a>`
+			editProfile := app.config.AccountOrigin + "/profile"
+			if identitySource == authSourceAtlasLocal {
+				editProfile = "/settings/profile"
+			}
+			body += `<a class="btn btn-secondary" href="` + esc(editProfile) + `">编辑资料</a>`
 		}
 		body += `</header><nav class="settings-tabs" aria-label="个人内容">`
 		tab := r.URL.Query().Get("tab")
@@ -131,10 +145,14 @@ func (app *App) registerUserRoutes(router *chi.Mux) {
 			fail(w, sql.ErrNoRows)
 			return
 		}
-		var accountID, alias string
-		err := app.db.QueryRow("SELECT account_id,alias FROM users WHERE id=? AND status='active'", id).Scan(&accountID, &alias)
+		var accountID, alias, identitySource string
+		err := app.db.QueryRow("SELECT account_id,alias,identity_source FROM users WHERE id=? AND status='active'", id).Scan(&accountID, &alias, &identitySource)
 		if err != nil {
 			fail(w, err)
+			return
+		}
+		if identitySource == authSourceAtlasLocal {
+			app.renderPage(w, r, "个人资料", "user", pageHeading("PUBLIC PROFILE", alias, "", `<a class="btn" href="/u/`+pathID(id)+`">返回公开主页</a>`)+`<section class="panel"><h2>`+esc(alias)+`</h2></section>`)
 			return
 		}
 		var profile publicProfile

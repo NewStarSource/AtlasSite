@@ -59,13 +59,19 @@ func (app *App) notificationRoutes(router *chi.Mux) {
 				}
 				label, target = "收到新回复", "/p/"+pathID(n.post)
 			}
+			if n.kind == "coin_tip" {
+				if !app.postVisible(n.post, i.ID) {
+					continue
+				}
+				label, target = "帖子收到星币支持", "/p/"+pathID(n.post)+"#tip-form"
+			}
 			shown++
 
 			class := "notification-item"
 			if !n.read.Valid {
 				class += " unread"
 			}
-			kindLabel := map[string]string{"post": "社群", "reply": "回复", "tool-invitation": "协作"}[n.kind]
+			kindLabel := map[string]string{"post": "社群", "reply": "回复", "tool-invitation": "协作", "coin_tip": "星币"}[n.kind]
 			if kindLabel == "" {
 				kindLabel = "请求"
 			}

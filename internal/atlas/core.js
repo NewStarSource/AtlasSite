@@ -39,7 +39,7 @@ document.addEventListener("DOMContentLoaded", () => {
   const editor = document.querySelector('input[name="draft_id"]')?.form;
   const status = document.querySelector("[data-draft-status]");
   const reply = document.querySelector("#reply-composer form");
-  const errorMessages = {VERSION_CONFLICT:"内容已在另一处更新。请保留文字，重新打开后再修改。", CONFLICT:"内容已在另一处更新。请保留文字，重新打开后再修改。", INPUT_INVALID:"请检查必填项、正文长度、图片数量与许可。", REAUTH_REQUIRED:"请先到登录与安全页面重新确认身份。", READ_ONLY:"当前暂停投稿，请保留文字，稍后重试。", IDENTITY_UNAVAILABLE:"账户服务暂时不可用，请保留文字，稍后重试。", CSRF_INVALID:"页面验证已过期，请保留文字后刷新页面。"};
+  const errorMessages = {VERSION_CONFLICT:"内容已在另一处更新。请保留文字，重新打开后再修改。", CONFLICT:"内容已在另一处更新。请保留文字，重新打开后再修改。", INPUT_INVALID:"请检查必填项、正文长度、图片数量与许可。", COINS_INSUFFICIENT:"星币余额不足。", RECIPIENT_NOT_FOUND:"找不到这个星图昵称。", RECIPIENT_AMBIGUOUS:"昵称对应多个账户，请使用唯一昵称。", SPACE_QUOTA_EXCEEDED:"保留原图后将超过 1 GB 空间配额。", REAUTH_REQUIRED:"请先到登录与安全页面重新确认身份。", READ_ONLY:"当前暂停投稿，请保留文字，稍后重试。", IDENTITY_UNAVAILABLE:"账户服务暂时不可用，请保留文字，稍后重试。", CSRF_INVALID:"页面验证已过期，请保留文字后刷新页面。"};
   const message = (data, code) => data.message || errorMessages[data.code] || (code === 409 ? "内容已更新，请保留文字后重新打开。" : "操作未完成，请保留文字后重试。");
   document.querySelectorAll("[data-state-form]").forEach(form => {
     let pending = false;
@@ -89,19 +89,17 @@ document.addEventListener("DOMContentLoaded", () => {
     const editPanel = editor.querySelector("[data-edit-panel]");
     const previewPanel = editor.querySelector("[data-preview-panel]");
     const modes = editor.querySelectorAll("[data-editor-mode]");
-    const smallScreen = window.matchMedia("(max-width: 1023px)");
     let mode = "edit";
     const applyMode = () => {
       if (!editPanel || !previewPanel) return;
-      editPanel.hidden = smallScreen.matches && mode === "preview";
-      previewPanel.hidden = smallScreen.matches && mode === "edit";
+      editPanel.hidden = mode === "preview";
+      previewPanel.hidden = mode === "edit";
       modes.forEach(button => {
         const active = button.dataset.editorMode === mode;
         button.classList.toggle("active", active);
         button.setAttribute("aria-pressed", String(active));
       });
     };
-    smallScreen.addEventListener("change", applyMode);
     applyMode();
     const preview = async () => {
       const output = editor.querySelector("[data-preview-output]");

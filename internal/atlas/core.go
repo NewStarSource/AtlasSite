@@ -144,6 +144,15 @@ func (app *App) homePage(w http.ResponseWriter, r *http.Request) {
 	viewer := ""
 	body := `<h1 class="feed-title">最新发布</h1>`
 	if i != nil {
+		var completed int
+		if err = app.db.QueryRow("SELECT onboarding_completed FROM user_settings WHERE user_id=?", i.ID).Scan(&completed); err != nil {
+			fail(w, err)
+			return
+		}
+		if completed == 0 {
+			http.Redirect(w, r, "/onboarding/profile", http.StatusSeeOther)
+			return
+		}
 		viewer = i.ID
 		body += strings.Replace(formStart(r, "/new"), `<form `, `<form class="composer" `, 1) + `<textarea id="composer-input" class="composer-textarea" name="content" maxlength="50000" placeholder="分享你的想法、创作或观察…" aria-label="发布内容"></textarea><div class="composer-toolbar"><button class="btn btn-primary" type="submit">继续编辑</button></div></form>`
 	} else {
@@ -220,6 +229,9 @@ func (app *App) postCards(posts []Post, viewer string, r *http.Request) string {
 		if viewer != "" {
 			b.WriteString(stateForm(r, "/api/v1/p/"+pathID(p.ID)+"/like", "liked", likes[p.ID], "点赞", "取消点赞", uiIcon("like")+`<span data-action-count>`+strconv.Itoa(p.LikeCount)+`</span>`, "action-btn"))
 			b.WriteString(stateForm(r, "/api/v1/p/"+pathID(p.ID)+"/bookmark", "bookmarked", bookmarks[p.ID], "收藏", "取消收藏", uiIcon("bookmark")+`<span data-action-count>`+strconv.Itoa(p.BookmarkCount)+`</span>`, "action-btn"))
+			if viewer != p.AuthorID {
+				b.WriteString(`<a class="action-btn" aria-label="投星币" title="投星币" href="/p/` + pathID(p.ID) + `#tip-form">` + uiIcon("coin") + `</a>`)
+			}
 		} else {
 			b.WriteString(`<a class="action-btn" aria-label="登录后点赞" href="/login">` + uiIcon("like") + `<span>` + strconv.Itoa(p.LikeCount) + `</span></a>`)
 			b.WriteString(`<a class="action-btn" aria-label="登录后收藏" href="/login">` + uiIcon("bookmark") + `<span>` + strconv.Itoa(p.BookmarkCount) + `</span></a>`)
@@ -394,6 +406,18 @@ func fail(w http.ResponseWriter, err error) {
 	}
 	if errors.Is(err, errForbidden) {
 		code, status = "FORBIDDEN", 403
+	}
+	if errors.Is(err, errInsufficientCoins) {
+		code, status = "COINS_INSUFFICIENT", 409
+	}
+	if errors.Is(err, errAmbiguousRecipient) {
+		code, status = "RECIPIENT_AMBIGUOUS", 409
+	}
+	if errors.Is(err, errRecipientNotFound) {
+		code, status = "RECIPIENT_NOT_FOUND", 404
+	}
+	if errors.Is(err, errQuotaExceeded) {
+		code, status = "SPACE_QUOTA_EXCEEDED", 413
 	}
 	respond(w, status, map[string]string{"code": code})
 }

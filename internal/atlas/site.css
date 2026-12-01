@@ -645,6 +645,7 @@ details.panel > summary:hover { color: var(--action); }
 .page-post .load-more-replies { display: flex; justify-content: center; margin-top: var(--s-5); }
 
 /* ============================================================ editor */
+.page-editor .editor-surface { padding: var(--s-5); background: var(--bg); border: 1px solid var(--line); border-radius: var(--r-md); }
 .page-editor .editor-container { display: grid; gap: var(--s-4); }
 .page-editor .editor-modes { display: flex; gap: var(--s-1); padding: var(--s-1); background: var(--card); border: 1px solid var(--line); border-radius: var(--r-sm); }
 .page-editor .mode-btn { flex: 1; padding: 6px var(--s-3); background: transparent; border: 0; border-radius: var(--r-sm); font: 500 var(--t-small) var(--font-text); color: var(--muted); cursor: pointer; transition: background-color var(--m-out) var(--ease), color var(--m-out) var(--ease); }
@@ -687,12 +688,48 @@ details.panel > summary:hover { color: var(--action); }
 .editor-tools button:hover { background: color-mix(in oklab, var(--ink) 6%, transparent); color: var(--ink); }
 .editor-panel[hidden], .preview-panel[hidden] { display: none !important; }
 .preview-output:empty::before { content: "预览"; color: var(--muted); }
-.upload-panel { margin: var(--s-5) 0; background: var(--card); border: 1px solid var(--line); padding: var(--s-4); border-radius: var(--r-md); }
-.upload-panel h2 { font-size: var(--t-small); margin-bottom: var(--s-3); }
+.editor-image-tools { margin-top: var(--s-5); padding-top: var(--s-4); border-top: 1px solid var(--line); }
+.editor-image-tools .image-upload { display: inline-flex; align-items: center; padding: var(--s-2) var(--s-3); border: 1px dashed var(--line-strong); border-radius: var(--r-sm); cursor: pointer; }
+.editor-image-tools .image-upload input[type="file"] { display: none; }
 .upload-controls { display: grid; grid-template-columns: minmax(0, 1fr) 180px auto; gap: var(--s-3); align-items: end; }
 .upload-controls button { margin-bottom: 0; white-space: nowrap; }
 .upload-preview { display: flex; gap: var(--s-3); flex-wrap: wrap; }
 .upload-preview img { width: 100px; height: 70px; object-fit: cover; margin-top: var(--s-3); border-radius: var(--r-sm); }
+
+.space-summary { display: grid; gap: var(--s-2); padding: var(--s-4); margin: 0 0 var(--s-5); background: var(--card); border: 1px solid var(--line); border-radius: var(--r-md); }
+.space-summary > div { display: flex; align-items: baseline; justify-content: space-between; gap: var(--s-3); flex-wrap: wrap; }
+.space-summary progress, .account-overview progress { width: 100%; height: 8px; accent-color: var(--action); }
+.space-summary > a { justify-self: start; color: var(--action); font-size: var(--t-small); }
+.account-overview { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s-5); margin-bottom: var(--s-5); }
+.account-overview > div { display: grid; gap: var(--s-2); align-content: start; }
+.account-balance { font-size: var(--t-stat); line-height: 1.1; }
+.account-transfer form { display: grid; grid-template-columns: minmax(0, 1fr) minmax(110px, .45fr) auto; align-items: end; gap: var(--s-3); }
+.account-transfer h2 { grid-column: 1 / -1; }
+.account-field { display: grid; gap: var(--s-2); min-width: 0; }
+.ledger-list, .collectible-list { display: flex; flex-direction: column; }
+.ledger-entry, .collectible-item { display: flex; align-items: center; justify-content: space-between; gap: var(--s-4); padding: var(--s-3) 0; border-bottom: 1px solid var(--line); }
+.ledger-entry > div, .collectible-item { min-width: 0; }
+.ledger-entry > div { display: grid; gap: var(--s-1); }
+.ledger-entry time, .collectible-item time { font-size: var(--t-label); }
+.ledger-amount { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.post-tip { margin-top: var(--s-4); }
+.post-tip form { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--s-3); align-items: end; }
+.post-tip h2, .post-tip p { grid-column: 1 / -1; }
+
+.onboarding-step { width: min(100%, 560px); margin: var(--s-7) auto; display: grid; gap: var(--s-4); }
+.onboarding-step > progress { width: 100%; height: 6px; accent-color: var(--action); }
+.onboarding-illustration { display: flex; justify-content: center; padding: var(--s-4) 0; }
+.onboarding-illustration svg { width: min(100%, 280px); height: auto; }
+.onboarding-step h1 { font-size: var(--t-h2); }
+.onboarding-step form { display: grid; gap: var(--s-3); }
+.onboarding-quota { display: flex; align-items: baseline; gap: var(--s-3); }
+.onboarding-quota strong { font-size: var(--t-stat); }
+.onboarding-step > p { color: var(--muted); }
+
+.local-auth-panel { width: min(100%, 560px); }
+.local-auth-panel form { display: grid; gap: var(--s-3); }
+.local-auth-panel form input { min-width: 0; width: 100%; }
+.local-auth-panel > p { margin-top: var(--s-3); }
 
 /* ============================================================ profile */
 .profile-header { display: flex; gap: var(--s-5); align-items: center; margin-bottom: var(--s-7); padding: var(--s-5); background: var(--card); border: 1px solid var(--line); border-radius: var(--r-lg); }
@@ -801,9 +838,11 @@ details.panel > summary:hover { color: var(--action); }
 .admin-community-row small, .admin-row small { font-size: var(--t-label); color: var(--muted); }
 .admin-empty { padding: var(--s-8) 0; text-align: center; color: var(--muted); }
 .admin-edit { margin-top: var(--s-3); }
-.admin-edit summary, .admin-add summary { font-size: var(--t-small); cursor: pointer; color: var(--muted); padding: var(--s-2) 0; }
+.admin-edit summary, .admin-add summary, .admin-danger summary { font-size: var(--t-small); cursor: pointer; color: var(--muted); padding: var(--s-2) 0; }
 .admin-add { margin-top: var(--s-6); padding: var(--s-4); background: var(--card); border: 1px solid var(--line); border-radius: var(--r-md); }
 .admin-add > summary { font-weight: 500; color: var(--ink); }
+.admin-danger { margin-top: var(--s-6); padding: var(--s-4); background: var(--card); border: 1px solid color-mix(in oklab, var(--error) 30%, transparent); border-radius: var(--r-md); }
+.admin-danger > summary { font-weight: 500; color: var(--error); }
 .page-admin label > input, .page-admin label > textarea, .page-admin label > select { margin-top: var(--s-2); font-weight: 400; }
 .page-admin .check-row { gap: var(--s-1); }
 .page-admin .check-row input { margin-top: 0; }
@@ -950,6 +989,9 @@ details.panel > summary:hover { color: var(--action); }
   .wiki-diff { padding: var(--s-3); }
   .page-wiki .metadata-grid { grid-template-columns: 1fr; gap: 0; }
   .wiki-fields { padding: var(--s-4); gap: var(--s-2) var(--s-3); }
+  .page-editor .editor-surface { padding: var(--s-4); }
+  .account-overview, .account-transfer form, .post-tip form { grid-template-columns: 1fr; }
+  .space-summary > div { align-items: flex-start; flex-direction: column; }
 }
 @media (max-width: 1024px) {
   .layout { grid-template-columns: var(--sidebar-width) minmax(0, 1fr); }
@@ -959,4 +1001,3 @@ details.panel > summary:hover { color: var(--action); }
   .action-row { flex-direction: column; align-items: stretch; }
   .action-row > .btn, .action-row > form > button { width: 100%; }
 }
-@media (min-width: 1024px) { .page-editor .editor-modes { display: none; } }

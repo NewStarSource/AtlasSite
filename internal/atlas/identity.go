@@ -28,14 +28,16 @@ import (
 )
 
 type Identity struct {
-	ID                string `json:"id"`
-	Alias             string `json:"alias"`
-	Status            string `json:"status"`
-	SID               string `json:"-"`
-	AccountID         string `json:"-"`
-	AuthTime          int64  `json:"-"`
-	ReauthenticatedAt int64  `json:"-"`
-	CanManage         bool   `json:"-"`
+	ID                 string `json:"id"`
+	Alias              string `json:"alias"`
+	Status             string `json:"status"`
+	AuthSource         string `json:"-"`
+	MustChangePassword bool   `json:"-"`
+	SID                string `json:"-"`
+	AccountID          string `json:"-"`
+	AuthTime           int64  `json:"-"`
+	ReauthenticatedAt  int64  `json:"-"`
+	CanManage          bool   `json:"-"`
 }
 type tokenClaims struct {
 	SubjectID string `json:"subject_id"`
@@ -118,6 +120,7 @@ func (app *App) protect(handler http.Handler) http.Handler {
 }
 func (app *App) identityRoutes(router chi.Router) {
 	router.Get("/login", app.beginLogin)
+	router.Get("/auth/staraccount", app.beginStarAccountLogin)
 	router.Get("/auth/callback", app.callback)
 	router.Get("/security", func(writer http.ResponseWriter, request *http.Request) {
 		identity, degraded, err := app.currentIdentity(request)
@@ -169,6 +172,18 @@ func (app *App) identityRoutes(router chi.Router) {
 	})
 }
 func (app *App) beginLogin(writer http.ResponseWriter, request *http.Request) {
+	enabled, err := app.localAccountsEnabled()
+	if err != nil {
+		respond(writer, 503, map[string]string{"code": "DEPENDENCY_UNAVAILABLE"})
+		return
+	}
+	if enabled {
+		app.renderLogin(writer, request)
+		return
+	}
+	app.startFlow(writer, request, "login")
+}
+func (app *App) beginStarAccountLogin(writer http.ResponseWriter, request *http.Request) {
 	app.startFlow(writer, request, "login")
 }
 func (app *App) provider(ctx context.Context) (*oidc.Provider, *oauth2.Config, error) {
@@ -195,17 +210,6 @@ func (app *App) provider(ctx context.Context) (*oidc.Provider, *oauth2.Config, e
 	return provider, config, nil
 }
 func (app *App) startFlow(writer http.ResponseWriter, request *http.Request, purpose string) {
-	if app.secret == "" {
-		respond(writer, 503, map[string]string{"code": "AUTH_NOT_CONFIGURED"})
-		return
-	}
-	host, _, _ := net.SplitHostPort(request.RemoteAddr)
-	var count int
-	err := app.db.QueryRowContext(request.Context(), "INSERT INTO auth_limits(key,count,reset_at) VALUES(?,1,?) ON CONFLICT(key) DO UPDATE SET count=CASE WHEN reset_at<=? THEN 1 ELSE count+1 END,reset_at=CASE WHEN reset_at<=? THEN excluded.reset_at ELSE reset_at END RETURNING count", digest(host), time.Now().Add(time.Minute).Unix(), time.Now().Unix(), time.Now().Unix()).Scan(&count)
-	if err != nil || count > 30 {
-		respond(writer, 429, map[string]string{"code": "RATE_LIMITED"})
-		return
-	}
 	var sessionHash string
 	if purpose == "reauth" {
 		identity, degraded, err := app.currentIdentity(request)
@@ -217,8 +221,23 @@ func (app *App) startFlow(writer http.ResponseWriter, request *http.Request, pur
 			respond(writer, 401, map[string]string{"code": "SESSION_REQUIRED"})
 			return
 		}
+		if identity.AuthSource == authSourceAtlasLocal {
+			app.renderLocalReauthentication(writer, request, "")
+			return
+		}
 		current, _ := request.Cookie("star_atlas_session")
 		sessionHash = digest(current.Value)
+	}
+	if app.secret == "" {
+		respond(writer, 503, map[string]string{"code": "AUTH_NOT_CONFIGURED"})
+		return
+	}
+	host, _, _ := net.SplitHostPort(request.RemoteAddr)
+	var count int
+	err := app.db.QueryRowContext(request.Context(), "INSERT INTO auth_limits(key,count,reset_at) VALUES(?,1,?) ON CONFLICT(key) DO UPDATE SET count=CASE WHEN reset_at<=? THEN 1 ELSE count+1 END,reset_at=CASE WHEN reset_at<=? THEN excluded.reset_at ELSE reset_at END RETURNING count", digest("staraccount:"+host), time.Now().Add(time.Minute).Unix(), time.Now().Unix(), time.Now().Unix()).Scan(&count)
+	if err != nil || count > 30 {
+		respond(writer, 429, map[string]string{"code": "RATE_LIMITED"})
+		return
 	}
 	_, config, err := app.provider(request.Context())
 	if err != nil {
@@ -369,7 +388,7 @@ func (app *App) callback(writer http.ResponseWriter, request *http.Request) {
 		failed()
 		return
 	}
-	_, err = transaction.Exec("INSERT INTO users(id,account_id,subject_id,alias,status,status_version,issuer) VALUES(?,?,?,?,?,?,?) ON CONFLICT(account_id) DO UPDATE SET alias=excluded.alias,status=excluded.status,status_version=excluded.status_version WHERE users.issuer=excluded.issuer AND users.subject_id=excluded.subject_id", uuid.NewString(), verified.Subject, claims.SubjectID, claims.Alias, claims.Status, claims.Version, app.config.AccountOrigin)
+	_, err = transaction.Exec("INSERT INTO users(id,account_id,subject_id,alias,status,status_version,issuer,identity_source) VALUES(?,?,?,?,?,?,?,'star_account') ON CONFLICT(account_id) DO UPDATE SET alias=CASE WHEN EXISTS(SELECT 1 FROM user_settings WHERE user_id=users.id AND profile_alias_customized=1) THEN users.alias ELSE excluded.alias END,status=excluded.status,status_version=excluded.status_version WHERE users.issuer=excluded.issuer AND users.subject_id=excluded.subject_id AND users.identity_source='star_account'", uuid.NewString(), verified.Subject, claims.SubjectID, claims.Alias, claims.Status, claims.Version, app.config.AccountOrigin)
 	if err != nil {
 		failed()
 		return
@@ -407,7 +426,7 @@ func (app *App) callback(writer http.ResponseWriter, request *http.Request) {
 	success = true
 	app.cookie(writer, "star_atlas_session", rawSession, int(expiry-time.Now().Unix()))
 	app.audit("oidc_login_succeeded")
-	http.Redirect(writer, request, "/security", 303)
+	http.Redirect(writer, request, app.postLoginPath(userID, "/security"), 303)
 }
 
 type remoteState struct {
@@ -493,12 +512,12 @@ func (app *App) syncIdentity(ctx context.Context) error {
 					applied, _ = result.RowsAffected()
 				}
 				if err == nil {
-					_, err = transaction.Exec("UPDATE users SET status=?,status_version=? WHERE account_id=? AND status_version<?", event.Status, event.Version, event.AccountID, event.Version)
+					_, err = transaction.Exec("UPDATE users SET status=?,status_version=? WHERE account_id=? AND identity_source='star_account' AND status_version<?", event.Status, event.Version, event.AccountID, event.Version)
 				}
 				if err == nil && applied > 0 && (event.Status == "deactivated" || event.Status == "deleted") {
 					var localID string
 					var retain int
-					e := transaction.QueryRow("SELECT u.id,s.retain_content FROM users u JOIN user_settings s ON s.user_id=u.id WHERE u.account_id=?", event.AccountID).Scan(&localID, &retain)
+					e := transaction.QueryRow("SELECT u.id,s.retain_content FROM users u JOIN user_settings s ON s.user_id=u.id WHERE u.account_id=? AND u.identity_source='star_account'", event.AccountID).Scan(&localID, &retain)
 					if e == nil {
 						action := "deactivate-user"
 						if retain == 1 {
@@ -540,7 +559,7 @@ func (app *App) syncIdentity(ctx context.Context) error {
 					}
 				}
 				if err == nil && applied > 0 && event.Status != "active" {
-					_, err = transaction.Exec("UPDATE sessions SET revoked_at=? WHERE user_id IN (SELECT id FROM users WHERE account_id=?) AND revoked_at IS NULL", time.Now().Unix(), event.AccountID)
+					_, err = transaction.Exec("UPDATE sessions SET revoked_at=? WHERE user_id IN (SELECT id FROM users WHERE account_id=? AND identity_source='star_account') AND revoked_at IS NULL", time.Now().Unix(), event.AccountID)
 				}
 			} else {
 				err = errors.New("unknown event")
@@ -565,31 +584,53 @@ func (app *App) syncIdentity(ctx context.Context) error {
 	return errors.New("identity backlog")
 }
 func (app *App) currentIdentity(request *http.Request) (*Identity, bool, error) {
-	if app.secret == "" {
-		return nil, false, nil
-	}
 	current, err := request.Cookie("star_atlas_session")
 	if err != nil {
 		return nil, false, nil
 	}
+	identity, err := app.sessionIdentity(request.Context(), digest(current.Value))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	if identity.AuthSource == authSourceAtlasLocal {
+		return app.addManagementState(identity, false)
+	}
+	if app.secret == "" {
+		return nil, true, nil
+	}
 	degraded := app.syncIdentity(request.Context()) != nil
-	identity := &Identity{}
-	err = app.db.QueryRowContext(request.Context(), "SELECT users.id,users.alias,users.status,users.account_id,sessions.account_session_id,sessions.auth_time,sessions.reauthenticated_at FROM sessions JOIN users ON users.id=sessions.user_id WHERE token_hash=? AND revoked_at IS NULL AND expires_at>? AND users.status='active'", digest(current.Value), time.Now().Unix()).Scan(&identity.ID, &identity.Alias, &identity.Status, &identity.AccountID, &identity.SID, &identity.AuthTime, &identity.ReauthenticatedAt)
+	identity, err = app.sessionIdentity(request.Context(), digest(current.Value))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, degraded, nil
 	}
 	if err != nil {
 		return nil, degraded, err
 	}
+	if identity.AuthSource != authSourceStarAccount {
+		return nil, degraded, nil
+	}
 	if !degraded {
-		status, err := app.remoteSession(request.Context(), identity.AccountID, identity.SID)
-		if err != nil {
+		status, remoteErr := app.remoteSession(request.Context(), identity.AccountID, identity.SID)
+		if remoteErr != nil {
 			degraded = true
 		} else if !status.Active {
-			_, err = app.db.ExecContext(request.Context(), "UPDATE sessions SET revoked_at=? WHERE token_hash=?", time.Now().Unix(), digest(current.Value))
-			return nil, false, err
+			_, remoteErr = app.db.ExecContext(request.Context(), "UPDATE sessions SET revoked_at=? WHERE token_hash=?", time.Now().Unix(), digest(current.Value))
+			return nil, false, remoteErr
 		}
 	}
+	return app.addManagementState(identity, degraded)
+}
+
+func (app *App) sessionIdentity(ctx context.Context, tokenHash string) (*Identity, error) {
+	identity := &Identity{}
+	err := app.db.QueryRowContext(ctx, "SELECT users.id,users.alias,users.status,users.account_id,users.identity_source,COALESCE(local_credentials.password_reset_required,0),sessions.account_session_id,sessions.auth_time,sessions.reauthenticated_at FROM sessions JOIN users ON users.id=sessions.user_id LEFT JOIN local_credentials ON local_credentials.user_id=users.id WHERE token_hash=? AND revoked_at IS NULL AND expires_at>? AND users.status='active'", tokenHash, time.Now().Unix()).Scan(&identity.ID, &identity.Alias, &identity.Status, &identity.AccountID, &identity.AuthSource, &identity.MustChangePassword, &identity.SID, &identity.AuthTime, &identity.ReauthenticatedAt)
+	return identity, err
+}
+
+func (app *App) addManagementState(identity *Identity, degraded bool) (*Identity, bool, error) {
 	access, err := managementAccess(app.db, identity.ID)
 	if err != nil {
 		return nil, degraded, err

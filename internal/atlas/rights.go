@@ -31,6 +31,16 @@ func (app *App) rightsRoutes(router *chi.Mux) {
 	router.Post("/api/v1/me/export", app.exportOwn)
 	router.Post("/api/v1/me/deactivate", app.deactivateAtlas)
 	router.Get("/recover", func(w http.ResponseWriter, r *http.Request) {
+		identity, _, _ := app.currentIdentity(r)
+		if r.URL.Query().Get("provider") == "atlas" || (identity != nil && identity.AuthSource == authSourceAtlasLocal) {
+			app.renderLocalRecoveryPage(w, r, "", http.StatusOK)
+			return
+		}
+		enabled, err := app.localAccountsEnabled()
+		if err == nil && enabled {
+			app.renderLocalRecoveryPage(w, r, "", http.StatusOK)
+			return
+		}
 		app.renderPage(w, r, "恢复账户", "settings", pageHeading("ACCOUNT RECOVERY", "恢复账户", "注销后 30 天内，可验证原有账户身份并申请恢复。", "")+`<section class="panel"><h2>前往新星账户验证</h2><p>30 天内验证原密码恢复。旧会话和已删除内容不恢复。</p><a class="btn btn-primary" href="`+esc(app.config.AccountOrigin)+`/recover">前往新星账户恢复 ↗</a><a class="btn" href="/login">重新登录星图</a></section>`)
 	})
 }
@@ -59,7 +69,16 @@ func (app *App) settingsPage(w http.ResponseWriter, r *http.Request) {
 	}
 	body := pageHeading("PREFERENCES", title, description, "") + settingsNav(r.URL.Path)
 	if r.URL.Path == "/settings" {
-		body += `<section class="panel"><h2>关系与通知</h2>` + formStart(r, "/api/v1/settings") + `<label class="check-row"><input type="checkbox" name="hide_relations" value="1"` + checked(hidden) + `><span>隐藏全部社群关系</span></label><label class="check-row"><input type="checkbox" name="reply_notifications" value="1"` + checked(reply) + `><span>接收普通回复通知</span></label><p class="field-help">安全与请求通知始终保留。</p><button class="btn btn-primary">保存设置</button></form></section><section class="panel"><h2>个人资料</h2><a class="btn" href="` + esc(app.config.AccountOrigin) + `/profile">编辑资料</a></section>`
+		profileURL := app.config.AccountOrigin + "/profile"
+		if i.AuthSource == authSourceAtlasLocal {
+			profileURL = "/settings/profile"
+		}
+		body += `<section class="panel"><h2>关系与通知</h2>` + formStart(r, "/api/v1/settings") + `<label class="check-row"><input type="checkbox" name="hide_relations" value="1"` + checked(hidden) + `><span>隐藏全部社群关系</span></label><label class="check-row"><input type="checkbox" name="reply_notifications" value="1"` + checked(reply) + `><span>接收普通回复通知</span></label><p class="field-help">安全与请求通知始终保留。</p><button class="btn btn-primary">保存设置</button></form></section><section class="panel"><h2>个人资料</h2><a class="btn" href="` + esc(profileURL) + `">编辑资料</a></section>`
+		app.renderPage(w, r, title, "settings", body)
+		return
+	}
+	if r.URL.Path == "/settings/account" && i.AuthSource == authSourceAtlasLocal {
+		body += `<section class="panel"><h2>星图独立账号</h2><p>昵称、密码和星币资料由星图管理，与新星账号保持独立。</p><a class="btn" href="/security">账户安全</a><a class="btn" href="/my/export">导出数据</a></section><section class="panel danger-panel"><h2>注销星图账号</h2><p>30 天内可用原密码恢复。删除的内容不会恢复。</p><a href="/security">验证身份</a>` + formStart(r, "/api/v1/me/deactivate") + `<label class="check-row"><input type="checkbox" name="retain_content" value="1"` + checked(retain) + `><span>保留全部已公开内容</span></label><label class="check-row"><input type="checkbox" name="confirm" value="deactivate" required><span>确认注销星图账号</span></label><button class="btn-danger">注销账号</button></form></section><section class="panel"><h2>恢复已注销账号</h2><a class="btn" href="/recover?provider=atlas">恢复星图账号</a></section>`
 		app.renderPage(w, r, title, "settings", body)
 		return
 	}
@@ -480,7 +499,7 @@ func (app *App) ownExport(r *http.Request, i *Identity) ([]byte, error) {
 	if _, err = f.Write(raw); err != nil {
 		return nil, err
 	}
-	mediaRows, err := snapshot.Query("SELECT id,post_id,body,mime FROM media WHERE owner_id=? AND removed_at IS NULL", i.ID)
+	mediaRows, err := snapshot.Query("SELECT id,post_id,body,mime,original_body,original_mime FROM media WHERE owner_id=? AND removed_at IS NULL", i.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -488,8 +507,9 @@ func (app *App) ownExport(r *http.Request, i *Identity) ([]byte, error) {
 		var id string
 		var post sql.NullString
 		var sealed []byte
-		var mime string
-		if err = mediaRows.Scan(&id, &post, &sealed, &mime); err != nil {
+		var mime, originalMIME string
+		var originalSealed []byte
+		if err = mediaRows.Scan(&id, &post, &sealed, &mime, &originalSealed, &originalMIME); err != nil {
 			mediaRows.Close()
 			return nil, err
 		}
@@ -505,11 +525,7 @@ func (app *App) ownExport(r *http.Request, i *Identity) ([]byte, error) {
 			mediaRows.Close()
 			return nil, e
 		}
-		extension := ".png"
-		if mime == "image/jpeg" {
-			extension = ".jpg"
-		}
-		f, e := z.Create("images/" + id + extension)
+		f, e := z.Create("images/" + id + mimeExtension(mime))
 		if e != nil {
 			mediaRows.Close()
 			return nil, e
@@ -517,6 +533,22 @@ func (app *App) ownExport(r *http.Request, i *Identity) ([]byte, error) {
 		if _, e = f.Write(raw); e != nil {
 			mediaRows.Close()
 			return nil, e
+		}
+		if len(originalSealed) > 0 {
+			original, decryptErr := decrypt(key, originalSealed, id+":original")
+			if decryptErr != nil {
+				mediaRows.Close()
+				return nil, decryptErr
+			}
+			originalFile, createErr := z.Create("images/" + id + "-original" + mimeExtension(originalMIME))
+			if createErr != nil {
+				mediaRows.Close()
+				return nil, createErr
+			}
+			if _, createErr = originalFile.Write(original); createErr != nil {
+				mediaRows.Close()
+				return nil, createErr
+			}
 		}
 	}
 	mediaRows.Close()
@@ -528,6 +560,10 @@ func (app *App) ownExport(r *http.Request, i *Identity) ([]byte, error) {
 func (app *App) deactivateAtlas(w http.ResponseWriter, r *http.Request) {
 	i := app.requireIdentity(w, r, true)
 	if i == nil {
+		return
+	}
+	if i.AuthSource == authSourceAtlasLocal && i.ReauthenticatedAt < time.Now().Add(-5*time.Minute).Unix() {
+		respond(w, 403, map[string]string{"code": "REAUTH_REQUIRED", "message": "请先验证身份再注销账户。"})
 		return
 	}
 	if r.ParseForm() != nil || r.FormValue("confirm") != "deactivate" {
@@ -571,6 +607,19 @@ func (app *App) deactivateAtlas(w http.ResponseWriter, r *http.Request) {
 	}
 	if err = tx.Commit(); err != nil {
 		fail(w, err)
+		return
+	}
+	if i.AuthSource == authSourceAtlasLocal {
+		action := "deactivate-user"
+		if retain == 1 {
+			action = "retain-user"
+		}
+		if err = app.applyOperation(operation{EventID: randomID(), ObjectID: i.ID, Action: action, Retained: retained, CreatedAt: time.Now().Unix()}); err != nil {
+			fail(w, err)
+			return
+		}
+		app.cookie(w, "star_atlas_session", "", -1)
+		http.Redirect(w, r, "/recover?provider=atlas", http.StatusSeeOther)
 		return
 	}
 	request, err := http.NewRequestWithContext(r.Context(), "POST", app.config.AccountOrigin+"/internal/identity/deactivate", strings.NewReader(urlValues(i.AccountID, i.SID)))

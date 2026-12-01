@@ -233,6 +233,10 @@ func (app *App) managementTeam(r *http.Request, role string) (string, error) {
 			return "", e
 		}
 		body += `<details class="admin-add"><summary>添加团队成员</summary>` + managementSearch(r, "搜索用户化名或 ID") + formStart(r, "/admin/team") + `<label>用户<select name="user_id" required>` + options + `</select></label>` + teamRoleSelect("member") + grantFields(managementGrant{}, 12) + `</form><p class="field-help">已在列表中的用户请使用编辑授权。</p></details>`
+		complete, err := app.accountSetupComplete()
+		if err == nil && complete {
+			body += `<details class="admin-danger"><summary>重置首次配置</summary><p>重置账户系统首次配置，可重新选择启用星图本地账户或新星账号。</p>` + formStart(r, "/admin/reset-account-oobe") + field("confirm", "reset-account-oobe") + `<label class="check-row"><input type="checkbox" required><span>确认重置首次配置</span></label><button class="btn btn-secondary">重置首次配置</button></form></details>`
+		}
 	}
 	return body, nil
 }

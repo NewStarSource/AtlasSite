@@ -23,6 +23,7 @@ __pycache__/
 shots/
 index-preview.html
 preview/
+.smyw/
 
 
 dist/

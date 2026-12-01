@@ -16,14 +16,18 @@ class FormDataAdapter {
   *[Symbol.iterator]() { for (const [key, input] of Object.entries(this.form.elements)) yield [key, input.value]; }
 }
 function run(file, selector, form, fetch, overlays = {}) {
+  const created = [];
   const document = {
     addEventListener(_name, callback) { callback(); },
     querySelector() { return null; },
-    getElementById(id) { return overlays[id]; },
+    createElement() { return new Element(); },
+    getElementById(id) { return overlays[id] || created.find(element => element.id === id); },
+    body: {appendChild(element) { created.push(element); }},
     documentElement: {classList: {add() {}, remove() {}}},
     querySelectorAll(value) { return value === selector ? [form] : []; }
   };
-  vm.runInNewContext(fs.readFileSync(file, 'utf8'), {document, fetch, FormData: FormDataAdapter, URLSearchParams, window: {location: {assign() { throw new Error('unexpected navigation'); }}}});
+  vm.runInNewContext(fs.readFileSync(file, 'utf8'), {document, fetch, FormData: FormDataAdapter, URLSearchParams, setTimeout() { return 1; }, clearTimeout() {}, window: {location: {assign() { throw new Error('unexpected navigation'); }}}});
+  return document;
 }
 async function main() {
   const root = path.resolve(__dirname, '..');
@@ -35,7 +39,7 @@ async function main() {
   button.querySelector = selector => selector === '[data-action-count]' ? count : label;
   form.querySelector = selector => selector === 'button' ? button : status;
   let requests = 0, resolve;
-  run(path.join(root, 'internal/atlas/core.js'), '[data-state-form]', form, async (_url, options) => {
+  const stateDocument = run(path.join(root, 'internal/atlas/core.js'), '[data-state-form]', form, async (_url, options) => {
     requests++;
     assert.equal(options.body.get('gorilla.csrf.Token'), 'synthetic-csrf');
     return await new Promise(done => { resolve = done; });
@@ -50,7 +54,8 @@ async function main() {
   pending = form.fire('submit');
   resolve({ok:false, status:403, json:async () => ({message:'请重新登录'})}); await pending;
   assert.equal(form.elements.bookmarked.value, 'false', 'failure must preserve the last confirmed state');
-  assert.equal(button.attributes['aria-pressed'], 'true'); assert.equal(count.textContent, '3'); assert.equal(status.textContent, '请重新登录'); assert.equal(button.disabled, false);
+  assert.equal(button.attributes['aria-pressed'], 'true'); assert.equal(count.textContent, '3'); assert.equal(status.textContent, ''); assert.equal(button.disabled, false);
+  assert.equal(stateDocument.getElementById('a-toast').textContent, '请重新登录', 'failed actions should announce the error toast');
   pending = form.fire('submit');
   resolve({ok:true, json:async () => ({bookmarked:false, count:2})}); await pending;
   assert.equal(form.elements.bookmarked.value, 'true'); assert.equal(button.attributes['aria-pressed'], 'false'); assert.equal(count.textContent, '2');

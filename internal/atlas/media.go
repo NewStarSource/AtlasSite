@@ -5,7 +5,6 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"image"
-	"image/jpeg"
 	"image/png"
 	"io"
 	"net/http"
@@ -13,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/gen2brain/webp"
 	"github.com/go-chi/chi/v5"
 	"golang.org/x/image/draw"
 )
@@ -22,6 +22,7 @@ func (app *App) mediaRoutes(router *chi.Mux) {
 	router.Post("/api/v1/media/{id}/delete", app.deleteMedia)
 	router.Get("/media/{id}", app.serveMedia)
 	router.Get("/media/{id}/thumbnail", app.serveMedia)
+	router.Get("/media/{id}/original", app.serveMedia)
 }
 
 func (app *App) deleteMedia(w http.ResponseWriter, r *http.Request) {
@@ -100,12 +101,9 @@ func (app *App) uploadMedia(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var clean bytes.Buffer
-	mime := "image/png"
-	if format == "jpeg" {
-		mime = "image/jpeg"
-		err = jpeg.Encode(&clean, img, &jpeg.Options{Quality: 85})
-	} else {
-		err = png.Encode(&clean, img)
+	if err = webp.Encode(&clean, img, webp.Options{Quality: 82, Method: 5}); err != nil {
+		fail(w, errInput)
+		return
 	}
 	if err != nil || clean.Len() > 8<<20 {
 		fail(w, errInput)
@@ -144,18 +142,50 @@ func (app *App) uploadMedia(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
+	keepOriginal := r.FormValue("keep_original") == "1"
+	var originalBody []byte
+	var originalMIME string
+	quotaBytes := int64(0)
+	if keepOriginal {
+		originalBody, err = encrypt(key, raw, id+":original")
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		originalMIME = detected
+		quotaBytes = int64(len(raw))
+	}
+	tx, err := app.db.BeginTx(r.Context(), nil)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	defer tx.Rollback()
+	var used int64
+	if err = tx.QueryRow("SELECT COALESCE(SUM(quota_bytes),0) FROM media WHERE owner_id=? AND removed_at IS NULL", i.ID).Scan(&used); err != nil {
+		fail(w, err)
+		return
+	}
+	if quotaBytes > 0 && used+quotaBytes > spaceQuotaBytes {
+		fail(w, errQuotaExceeded)
+		return
+	}
 	if _, err = app.vault.Exec("INSERT INTO media_keys VALUES(?,?)", id, key); err != nil {
 		fail(w, err)
 		return
 	}
-	_, err = app.db.Exec("INSERT INTO media(id,owner_id,post_id,mime,width,height,license,body,thumbnail,created_at) VALUES(?,?,NULL,?,?,?,?,?,?,?)", id, i.ID, mime, config.Width, config.Height, license, body, thumbnail, time.Now().Unix())
+	createdAt := time.Now().Unix()
+	_, err = tx.Exec("INSERT INTO media(id,owner_id,post_id,mime,width,height,license,body,thumbnail,created_at,original_body,original_mime,quota_bytes) VALUES(?,?,NULL,?,?,?,?,?,?,?,?,?,?)", id, i.ID, "image/webp", config.Width, config.Height, license, body, thumbnail, createdAt, originalBody, originalMIME, quotaBytes)
+	if err == nil {
+		err = tx.Commit()
+	}
 	if err != nil {
 		app.vault.Exec("DELETE FROM media_keys WHERE id=?", id)
 		fail(w, err)
 		return
 	}
 	if r.Header.Get("Accept") == "application/json" {
-		respond(w, 201, map[string]any{"id": id, "markdown": "![自有图片](/media/" + id + ")", "width": config.Width, "height": config.Height})
+		respond(w, 201, map[string]any{"id": id, "markdown": "![自有图片](/media/" + id + ")", "width": config.Width, "height": config.Height, "webp_bytes": clean.Len(), "quota_bytes": quotaBytes})
 		return
 	}
 	app.renderPage(w, r, "图片已上传", "editor", `<h1>图片已上传</h1><p>把下面文字复制到正文中。发布前图片仅本人可见。</p><pre>`+esc("![自有图片](/media/"+id+")")+`</pre>`+formStart(r, "/api/v1/media/"+pathID(id)+"/delete")+`<button>撤回这张图片</button></form><p><a href="/new">返回编辑器</a></p>`)
@@ -173,6 +203,11 @@ func (app *App) serveMedia(w http.ResponseWriter, r *http.Request) {
 	viewer := ""
 	if i != nil {
 		viewer = i.ID
+	}
+	original := strings.HasSuffix(r.URL.Path, "/original")
+	if original && viewer != owner {
+		fail(w, sql.ErrNoRows)
+		return
 	}
 	if !post.Valid {
 		if viewer != owner || created < time.Now().Add(-24*time.Hour).Unix() {
@@ -205,13 +240,36 @@ func (app *App) serveMedia(w http.ResponseWriter, r *http.Request) {
 		fail(w, sql.ErrNoRows)
 		return
 	}
-	column, aad := "body", id+":image"
-	if strings.HasSuffix(r.URL.Path, "/thumbnail") {
-		column, aad = "thumbnail", id+":thumbnail"
-	}
-	if app.db.QueryRow("SELECT "+column+",mime FROM media WHERE id=?", id).Scan(&encrypted, &mime) != nil {
-		fail(w, sql.ErrNoRows)
-		return
+	aad := id + ":image"
+	if original {
+		var originalMIME, currentMIME string
+		var legacyBody []byte
+		if app.db.QueryRow("SELECT original_body,original_mime,mime,body FROM media WHERE id=?", id).Scan(&encrypted, &originalMIME, &currentMIME, &legacyBody) != nil {
+			fail(w, sql.ErrNoRows)
+			return
+		}
+		if len(encrypted) == 0 {
+			if currentMIME == "image/webp" {
+				fail(w, sql.ErrNoRows)
+				return
+			}
+			encrypted, mime = legacyBody, currentMIME
+		} else {
+			mime, aad = originalMIME, id+":original"
+		}
+		if len(encrypted) == 0 {
+			fail(w, sql.ErrNoRows)
+			return
+		}
+	} else {
+		column, mimeColumn := "body", "mime"
+		if strings.HasSuffix(r.URL.Path, "/thumbnail") {
+			column, mimeColumn, aad = "thumbnail", "mime", id+":thumbnail"
+		}
+		if app.db.QueryRow("SELECT "+column+","+mimeColumn+" FROM media WHERE id=?", id).Scan(&encrypted, &mime) != nil || len(encrypted) == 0 {
+			fail(w, sql.ErrNoRows)
+			return
+		}
 	}
 	raw, err := decrypt(key, encrypted, aad)
 	if err != nil {
@@ -223,6 +281,22 @@ func (app *App) serveMedia(w http.ResponseWriter, r *http.Request) {
 		mime = "image/png"
 	}
 	w.Header().Set("Content-Type", mime)
+	if original {
+		w.Header().Set("Content-Disposition", `attachment; filename="`+id+mimeExtension(mime)+`"`)
+	}
 	w.Header().Set("Cache-Control", "no-store")
 	w.Write(raw)
+}
+
+func mimeExtension(mime string) string {
+	switch mime {
+	case "image/jpeg":
+		return ".jpg"
+	case "image/png":
+		return ".png"
+	case "image/webp":
+		return ".webp"
+	default:
+		return ".bin"
+	}
 }

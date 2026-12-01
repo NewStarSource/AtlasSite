@@ -189,7 +189,8 @@ func applyOperationSQL(tx *sql.Tx, op operation) error {
 		if err := wipeWikiSubmissionSQL(tx, op.ObjectID, op.VersionNumber, wikiSubmissionRecoveryReason(op.Reason)); err != nil {
 			return err
 		}
-		query = "SELECT 1"
+		query = "UPDATE user_settings SET retain_content=0 WHERE user_id=?"
+		args = []any{op.ObjectID}
 	case "wiki-suggestion-resolved", "wiki-suggestion-withdraw":
 		if err := replayWikiSuggestion(tx, op); err != nil {
 			return err
@@ -338,6 +339,9 @@ func applyOperationSQL(tx *sql.Tx, op operation) error {
 		if _, err := tx.Exec("UPDATE users SET status='deactivated' WHERE id=?", op.ObjectID); err != nil {
 			return err
 		}
+		if _, err := tx.Exec("UPDATE local_credentials SET deactivated_at=? WHERE user_id=? AND EXISTS(SELECT 1 FROM users WHERE id=? AND identity_source='atlas_local')", op.CreatedAt, op.ObjectID, op.ObjectID); err != nil {
+			return err
+		}
 		if _, err := tx.Exec("UPDATE sessions SET revoked_at=? WHERE user_id=? AND revoked_at IS NULL", op.CreatedAt, op.ObjectID); err != nil {
 			return err
 		}
@@ -378,6 +382,22 @@ func applyOperationSQL(tx *sql.Tx, op operation) error {
 			retain = 1
 		}
 		args = []any{retain, op.ObjectID}
+	case "restore-user":
+		result, err := tx.Exec("UPDATE users SET status='active',status_version=status_version+1 WHERE id=? AND identity_source='atlas_local' AND status='deactivated' AND EXISTS(SELECT 1 FROM local_credentials WHERE user_id=users.id AND deactivated_at>=?)", op.ObjectID, op.CreatedAt-30*24*60*60)
+		if err != nil {
+			return err
+		}
+		changed, err := result.RowsAffected()
+		if err != nil || changed != 1 {
+			return errConflict
+		}
+		if _, err = tx.Exec("UPDATE local_credentials SET deactivated_at=NULL WHERE user_id=?", op.ObjectID); err != nil {
+			return err
+		}
+		if _, err = tx.Exec("UPDATE user_settings SET retain_content=0 WHERE user_id=?", op.ObjectID); err != nil {
+			return err
+		}
+		query = "SELECT 1"
 	default:
 		return errors.New("unknown operation")
 	}

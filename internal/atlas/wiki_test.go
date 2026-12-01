@@ -18,6 +18,14 @@ import (
 func dropSchemasAfterForTest(t *testing.T, app *App, version int) {
 	t.Helper()
 	queries := []string{}
+	if version < 13 {
+		queries = append(queries, "DROP TABLE app_settings; DROP TABLE local_credentials; ALTER TABLE users DROP COLUMN identity_source;")
+	}
+	if version < 12 {
+		queries = append(queries, "DROP TABLE collectibles; DROP TABLE wallet_ledger; DROP TABLE wallet_transactions; DROP TRIGGER wallet_for_user; DROP TABLE wallets;")
+		queries = append(queries, "ALTER TABLE media DROP COLUMN quota_bytes; ALTER TABLE media DROP COLUMN original_mime; ALTER TABLE media DROP COLUMN original_body;")
+		queries = append(queries, "ALTER TABLE user_settings DROP COLUMN profile_alias_customized; ALTER TABLE user_settings DROP COLUMN keep_original_images; ALTER TABLE user_settings DROP COLUMN onboarding_completed; ALTER TABLE user_settings DROP COLUMN onboarding_profile_completed;")
+	}
 	if version < 11 {
 		queries = append(queries, "DROP TABLE wiki_suggestion_actions; DROP TABLE wiki_suggestions;")
 	}
