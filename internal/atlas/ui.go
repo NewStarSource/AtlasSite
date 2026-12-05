@@ -26,6 +26,12 @@ func emptyState(title, _ string, target, label string) string {
 	return `<div class="empty-state"><h2>` + esc(title) + `</h2><a class="btn btn-secondary" href="` + esc(target) + `">` + esc(label) + `</a></div>`
 }
 
+// emptyStateMessage is the quieter empty state used inside reading surfaces:
+// an icon and one line of copy, without a competing call to action.
+func emptyStateMessage(icon, title, description string) string {
+	return `<div class="empty-state"><span class="empty-state-icon" aria-hidden="true">` + uiIcon(icon) + `</span><h2>` + esc(title) + `</h2><p>` + esc(description) + `</p></div>`
+}
+
 func avatarInitial(name string) string {
 	for _, character := range strings.TrimSpace(name) {
 		return string(character)
@@ -236,6 +242,7 @@ func uiIcon(name string) string {
 		"reply":    `<path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/>`,
 		"bookmark": `<path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/>`,
 		"like":     `<path d="M7 10v12M15 5.88 14 10h5.83a2 2 0 0 1 1.92 2.56l-2.33 8A2 2 0 0 1 17.5 22H3a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2h2.76a2 2 0 0 0 1.79-1.11L9 3a3.28 3.28 0 0 1 6 2.88Z"/>`,
+		"message":  `<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><path d="M8 9h8M8 13h5"/>`,
 		"coin":     `<circle cx="12" cy="12" r="9"/><path d="M15 8.5c-.7-.7-1.6-1-3-1-1.7 0-2.8.8-2.8 2s1 1.8 2.8 2.2 2.8 1 2.8 2.2-1.1 2.1-2.8 2.1c-1.3 0-2.4-.4-3.2-1.2M12 5.5v13"/>`,
 		"more":     `<circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/>`}
 	return `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">` + paths[name] + `</svg>`

@@ -206,7 +206,7 @@ func TestCorePublishesWithoutTitle(t *testing.T) {
 	}
 	page := c.call("GET", "/p/"+id, nil, true)
 	mustStatus(t, page, 200)
-	if !strings.Contains(page.Body.String(), "没有标题也能发布。") || strings.Contains(page.Body.String(), `<h1 class="post-title"></h1>`) {
+	if !strings.Contains(page.Body.String(), "没有标题也能发布。") || !strings.Contains(page.Body.String(), `<h1 class="sr-only">`) || strings.Contains(page.Body.String(), `<h1 class="post-title"></h1>`) {
 		t.Fatal("untitled post did not render")
 	}
 	feed := c.call("GET", "/", nil, true)

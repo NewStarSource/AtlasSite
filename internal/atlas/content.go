@@ -3,7 +3,6 @@ package atlas
 import (
 	"bytes"
 	"database/sql"
-	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -135,51 +134,24 @@ func (app *App) postPage(w http.ResponseWriter, r *http.Request) {
 	var version int
 	var license string
 	app.db.QueryRow("SELECT version_number,license FROM posts WHERE id=?", id).Scan(&version, &license)
-	breadcrumb := `<nav class="breadcrumb"><a href="/">首页动态</a><span>/</span>`
-	if p.CommunityID != "" {
-		breadcrumb += `<a href="/c/` + pathID(p.CommunitySlug) + `">` + esc(p.CommunityName) + `</a><span>/</span>`
-	}
-	breadcrumb += `<span>讨论详情</span></nav>`
-	heading := `<h1 class="sr-only">` + esc(p.DisplayTitle()) + `</h1>`
-	if strings.TrimSpace(p.Title) != "" {
-		heading = `<h1 class="post-title">` + esc(p.Title) + `</h1>`
-	}
-	content := breadcrumb + `<article class="post-article"><div class="post-meta">` + publicAuthor(*p) + `<span>·</span><time>` + formatTime(p.CreatedAt) + `</time></div>` + heading + `<div class="post-content prose">` + renderMarkdown(p.Content) + `</div><div class="post-license">内容许可 ` + esc(licenseLabel(license)) + ` · 最后修改 ` + formatTime(p.UpdatedAt) + `</div></article>`
-	more := `<nav class="overlay-links" aria-label="动态操作"><a href="/help/report?object_id=` + pathID(id) + `">举报</a>`
-	if i != nil {
-		marked, _ := app.isBookmarked(i.ID, id)
-		var liked int
-		app.db.QueryRow("SELECT count(*) FROM post_likes WHERE user_id=? AND post_id=?", i.ID, id).Scan(&liked)
-		content += `<div class="action-row">` + stateForm(r, "/api/v1/p/"+pathID(id)+"/bookmark", "bookmarked", marked, "收藏", "取消收藏", uiIcon("bookmark"), "btn btn-secondary icon-btn") + stateForm(r, "/api/v1/p/"+pathID(id)+"/like", "liked", liked > 0, "点赞", "取消点赞", uiIcon("like"), "btn btn-secondary icon-btn") + `</div>`
-		if i.ID != p.AuthorID {
-			var balance int64
-			if err := app.db.QueryRow("SELECT balance FROM wallets WHERE user_id=?", i.ID).Scan(&balance); err != nil {
-				fail(w, err)
-				return
-			}
-			content += `<section class="panel post-tip" id="tip-form"><h2>投星币</h2><p class="muted">可用 ` + strconv.FormatInt(balance, 10) + ` 星币</p>` + formStart(r, "/api/v1/p/"+pathID(id)+"/tip") + field("request_id", randomID()) + `<label for="tip-amount">星币数量</label><input id="tip-amount" name="amount" type="number" min="1" max="1000000" step="1" required><button class="btn btn-primary">转给作者</button></form></section>`
-		}
-		if i.ID == p.AuthorID {
-			more += `<a href="/p/` + pathID(id) + `/edit">编辑动态</a>`
-		}
-	}
-	more += `</nav>`
-	if i != nil && i.ID == p.AuthorID {
-		more += `<section class="overlay-section">` + app.associationForm(r, p, version) + `</section><details class="overlay-section"><summary>删除内容</summary>` + formStart(r, "/api/v1/p/"+pathID(id)+"/delete") + versionField(version) + `<p class="field-help">删除后，正文、回复和相关图片停止展示。</p><button class="btn-danger">删除内容</button></form></details>`
+	// Resolve the visible discussion once so the header count, the empty
+	// state and the list all describe the same set of replies.
+	type replyView struct {
+		Reply *Reply
+		Depth int
+		Name  string
 	}
 	replies, err := app.listReplies(id)
 	if err != nil {
 		fail(w, err)
 		return
 	}
-	content += `<div class="section-heading"><h2>讨论与回复</h2></div><div class="reply-list">`
-	visible := 0
+	views := make([]replyView, 0, len(replies))
 	depths := map[string]int{}
 	for _, reply := range replies {
 		if !app.replyVisible(reply.ID, viewer) {
 			continue
 		}
-		visible++
 		depth := 0
 		if reply.ParentID.Valid {
 			depth = min(depths[reply.ParentID.String]+1, 3)
@@ -191,23 +163,81 @@ func (app *App) postPage(w http.ResponseWriter, r *http.Request) {
 		if status == "deactivated" || status == "deleted" {
 			name += "（已注销）"
 		}
-		content += `<article class="reply-item reply-depth-` + fmt.Sprint(depth) + `" id="reply-` + esc(reply.ID) + `"><div class="reply-header"><strong>` + esc(name) + `</strong><span>·</span><time>` + formatTime(reply.CreatedAt) + `</time></div>`
-		if reply.ParentID.Valid {
-			content += `<a class="reply-parent" href="#reply-` + pathID(reply.ParentID.String) + `">↳ 查看被回复的内容</a>`
+		views = append(views, replyView{Reply: reply, Depth: depth, Name: name})
+	}
+
+	var likeCount int
+	app.db.QueryRow("SELECT count(*) FROM post_likes WHERE post_id=?", id).Scan(&likeCount)
+
+	breadcrumb := `<nav class="breadcrumb" aria-label="面包屑"><a href="/">首页动态</a><span aria-hidden="true">/</span>`
+	if p.CommunityID != "" {
+		breadcrumb += `<a href="/c/` + pathID(p.CommunitySlug) + `">` + esc(p.CommunityName) + `</a><span aria-hidden="true">/</span>`
+	}
+	breadcrumb += `<span aria-current="page">讨论详情</span></nav>`
+
+	heading := `<h1 class="sr-only">` + esc(p.DisplayTitle()) + `</h1>`
+	if strings.TrimSpace(p.Title) != "" {
+		heading = `<h1 class="post-title">` + esc(p.Title) + `</h1>`
+	}
+
+	initial := avatarInitial(p.AuthorName)
+	if initial == "" {
+		initial = "·"
+	}
+	byline := `<header class="post-head"><a class="post-avatar" href="/u/` + pathID(p.AuthorID) + `" aria-hidden="true" tabindex="-1">` + esc(initial) + `</a><div class="post-byline"><span class="post-author">` + publicAuthor(*p) + `</span><div class="post-submeta"><time datetime="` + p.CreatedAt.UTC().Format(time.RFC3339) + `" title="` + esc(p.CreatedAt.Format("2006-01-02 15:04:05 -07:00")) + `">` + formatTime(p.CreatedAt) + `</time>`
+	if p.CommunityID != "" {
+		byline += `<span class="meta-dot" aria-hidden="true">·</span><a class="post-community" href="/c/` + pathID(p.CommunitySlug) + `">` + esc(p.CommunityName) + `</a>`
+	}
+	byline += `</div></div></header>`
+
+	actions := `<div class="post-actions">`
+	if i != nil {
+		marked, _ := app.isBookmarked(i.ID, id)
+		var liked int
+		app.db.QueryRow("SELECT count(*) FROM post_likes WHERE user_id=? AND post_id=?", i.ID, id).Scan(&liked)
+		actions += stateForm(r, "/api/v1/p/"+pathID(id)+"/like", "liked", liked > 0, "点赞", "取消点赞", uiIcon("like")+`<span data-action-count>`+strconv.Itoa(likeCount)+`</span>`, "action-btn")
+		actions += stateForm(r, "/api/v1/p/"+pathID(id)+"/bookmark", "bookmarked", marked, "收藏", "取消收藏", uiIcon("bookmark")+`<span data-action-count>`+strconv.Itoa(p.BookmarkCount)+`</span>`, "action-btn")
+	} else {
+		actions += `<a class="action-btn" href="/login" aria-label="登录后点赞">` + uiIcon("like") + `<span>` + strconv.Itoa(likeCount) + `</span></a>`
+		actions += `<a class="action-btn" href="/login" aria-label="登录后收藏">` + uiIcon("bookmark") + `<span>` + strconv.Itoa(p.BookmarkCount) + `</span></a>`
+	}
+	actions += `</div>`
+
+	content := breadcrumb + `<article class="post-article">` + byline + heading + `<div class="post-content prose">` + renderMarkdown(p.Content) + `</div><div class="post-license"><span>内容许可 ` + esc(licenseLabel(license)) + `</span><span class="meta-dot" aria-hidden="true">·</span><span>最后修改 <time datetime="` + p.UpdatedAt.UTC().Format(time.RFC3339) + `">` + formatTime(p.UpdatedAt) + `</time></span></div><footer class="post-actions-bar">` + actions + `</footer></article>`
+
+	if i != nil && i.ID != p.AuthorID {
+		var balance int64
+		if err := app.db.QueryRow("SELECT balance FROM wallets WHERE user_id=?", i.ID).Scan(&balance); err != nil {
+			fail(w, err)
+			return
 		}
-		content += `<div class="prose">` + renderMarkdown(reply.Content) + `</div><div class="reply-actions">`
-		if i != nil {
-			content += `<a href="/p/` + pathID(id) + `?reply_to=` + pathID(reply.ID) + `#reply-composer" data-reply-id="` + esc(reply.ID) + `" data-reply-name="` + esc(name) + `">回复</a><a href="/help/report?object_id=` + pathID(reply.ID) + `">举报</a>`
-			if i.ID == reply.AuthorID {
-				content += `<a href="/replies/` + pathID(reply.ID) + `/edit">编辑</a>`
+		content += `<section class="post-tip" id="tip-form"><h2>赞赏作者</h2><p>可用 ` + strconv.FormatInt(balance, 10) + ` 星币</p>` + formStart(r, "/api/v1/p/"+pathID(id)+"/tip") + field("request_id", randomID()) + `<label class="sr-only" for="tip-amount">星币数量</label><input id="tip-amount" name="amount" type="number" min="1" max="1000000" step="1" required placeholder="请输入数量"><button class="btn btn-primary">转给作者</button></form></section>`
+	}
+
+	content += `<section class="post-discussion" aria-labelledby="discussion-title"><header class="discussion-head"><h2 id="discussion-title">讨论<span class="discussion-count">` + strconv.Itoa(len(views)) + `</span></h2></header>`
+	if len(views) == 0 {
+		content += emptyStateMessage("message", "还没有讨论", "来留下第一条想法吧。")
+	} else {
+		content += `<div class="reply-list">`
+		for _, view := range views {
+			reply := view.Reply
+			content += `<article class="reply-item reply-depth-` + strconv.Itoa(view.Depth) + `" id="reply-` + esc(reply.ID) + `"><header class="reply-header"><span class="avatar avatar-small" aria-hidden="true">` + esc(avatarInitial(view.Name)) + `</span><div class="reply-byline"><strong>` + esc(view.Name) + `</strong><time datetime="` + reply.CreatedAt.UTC().Format(time.RFC3339) + `">` + formatTime(reply.CreatedAt) + `</time></div></header>`
+			if reply.ParentID.Valid {
+				content += `<a class="reply-parent" href="#reply-` + pathID(reply.ParentID.String) + `">↳ 查看被回复的内容</a>`
 			}
+			content += `<div class="reply-body prose">` + renderMarkdown(reply.Content) + `</div>`
+			if i != nil {
+				content += `<div class="reply-actions"><a class="reply-action" href="/p/` + pathID(id) + `?reply_to=` + pathID(reply.ID) + `#reply-composer" data-reply-id="` + esc(reply.ID) + `" data-reply-name="` + esc(view.Name) + `">` + uiIcon("reply") + `回复</a><a class="reply-action" href="/help/report?object_id=` + pathID(reply.ID) + `">举报</a>`
+				if i.ID == reply.AuthorID {
+					content += `<a class="reply-action" href="/replies/` + pathID(reply.ID) + `/edit">编辑</a>`
+				}
+				content += `</div>`
+			}
+			content += `</article>`
 		}
-		content += `</div></article>`
+		content += `</div>`
 	}
-	if visible == 0 {
-		content += emptyState("讨论从你开始", "分享一个想法，或提出一个具体的问题。", "#reply-composer", "写下回复")
-	}
-	content += `</div>`
+
 	if i != nil {
 		parent := r.URL.Query().Get("reply_to")
 		name := ""
@@ -223,9 +253,19 @@ func (app *App) postPage(w http.ResponseWriter, r *http.Request) {
 		if parent != "" {
 			target = ""
 		}
-		content += `<section class="panel reply-composer" id="reply-composer"><h2>发表回复</h2>` + enhancedForm(r, "/api/v1/p/"+pathID(id)+"/replies") + field("request_id", randomID()) + field("parent_id", parent) + `<div class="reply-target" data-reply-target` + target + `><span data-reply-label>回复 ` + esc(name) + `</span><button type="button" data-reply-cancel>取消</button></div><label for="reply-content">你的回复</label><textarea id="reply-content" name="content" maxlength="20000" required placeholder="分享你的想法…"></textarea><p role="alert" data-form-error hidden></p><button class="btn btn-primary">发表回复</button></form></section>`
+		content += `<section class="reply-composer" id="reply-composer"><div class="reply-composer-head"><h2>参与讨论</h2><p>友善、具体，让对话继续下去。</p></div>` + enhancedForm(r, "/api/v1/p/"+pathID(id)+"/replies") + field("request_id", randomID()) + field("parent_id", parent) + `<div class="reply-target" data-reply-target` + target + `><span data-reply-label>回复 ` + esc(name) + `</span><button type="button" data-reply-cancel>取消</button></div><label class="sr-only" for="reply-content">回复内容</label><textarea id="reply-content" class="reply-textarea" name="content" maxlength="20000" required placeholder="分享你的想法…"></textarea><p role="alert" data-form-error hidden></p><div class="reply-composer-footer"><span class="field-help">支持 Markdown</span><button class="btn btn-primary">发表回复</button></div></form></section>`
 	} else {
-		content += `<section class="panel" id="reply-composer"><p>登录后即可回复、收藏和发表回复。</p><a class="btn btn-primary" href="/login">登录发表回复</a></section>`
+		content += `<section class="reply-composer reply-composer-guest" id="reply-composer"><div class="reply-guest"><span class="reply-guest-icon" aria-hidden="true">` + uiIcon("message") + `</span><div><h2>参与讨论</h2><p>登录后即可参与讨论、收藏和点赞。</p></div><a class="btn btn-primary" href="/login">登录</a></div></section>`
+	}
+	content += `</section>`
+
+	more := `<nav class="overlay-links" aria-label="动态操作"><a href="/help/report?object_id=` + pathID(id) + `">举报</a>`
+	if i != nil && i.ID == p.AuthorID {
+		more += `<a href="/p/` + pathID(id) + `/edit">编辑动态</a>`
+	}
+	more += `</nav>`
+	if i != nil && i.ID == p.AuthorID {
+		more += `<section class="overlay-section">` + app.associationForm(r, p, version) + `</section><details class="overlay-section"><summary>删除内容</summary>` + formStart(r, "/api/v1/p/"+pathID(id)+"/delete") + versionField(version) + `<p class="field-help">删除后，正文、回复和相关图片停止展示。</p><button class="btn-danger">删除内容</button></form></details>`
 	}
 	app.renderPageWithMore(w, r, p.DisplayTitle(), "post", content, more)
 }

@@ -213,6 +213,21 @@ func TestPostDetailPage(t *testing.T) {
 		t.Fatal("author name not found in response")
 	}
 
+	for _, marker := range []string{
+		`class="post-article"`,
+		`class="post-discussion"`,
+		`class="discussion-count"`,
+		`class="post-actions"`,
+		`id="reply-composer"`,
+	} {
+		if !strings.Contains(body, marker) {
+			t.Fatalf("post detail missing %s", marker)
+		}
+	}
+	if strings.Contains(body, "讨论从你开始") || strings.Contains(body, "写下回复") {
+		t.Fatal("post detail still renders the duplicate empty-state call to action")
+	}
+
 	// Test non-existent post returns 404
 	response = httptest.NewRecorder()
 	request = httptest.NewRequest("GET", config.Origin+"/p/nonexistent", nil)
